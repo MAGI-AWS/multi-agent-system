@@ -4,6 +4,20 @@ import logging
 import os
 
 
+def operational_status(service):
+    """Report configured capabilities, not exporter delivery or external service health."""
+    return {
+        'provider': service.workflow.provider,
+        'validation': service.workflow.validation,
+        'workflow': service.workflow.engine,
+        'storage': 'sqlite',
+        'jobs': 'thread-pool',
+        'langfuse': {'configured': service.telemetry is not None, 'coverage': 'run-summary',
+                     'delivery_verified': False},
+        'metrics': {'configured': False},
+    }
+
+
 class LangfuseTelemetry:
     def __init__(self, client):
         self.client = client

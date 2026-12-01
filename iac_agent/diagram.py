@@ -27,6 +27,8 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
     subnet_top, subnet_gap = 46, 20
     vpc_width = 374
     vpc_height = subnet_top + len(subnets) * subnet_height + max(0, len(subnets) - 1) * subnet_gap + 34
+    if resources.get('aws_internet_gateway'):
+        vpc_height = max(vpc_height, 270)
     region_width = vpc_width + (140 if has_bucket else 0) + 36 if has_vpc else 208
     region_height = vpc_height + 38 if has_vpc else 126
 
@@ -100,12 +102,14 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
         for index, name in enumerate(subnets):
             address = f"aws_subnet.{name}"
             subnet_y[address] = y = subnet_top + index * (subnet_height + subnet_gap)
-            group(address, "Isolated subnet", vpc, (24, y, subnet_width, subnet_height), "subnet")
+            label = 'Public subnet' if subnets[name].get('map_public_ip_on_launch') else 'Isolated subnet'
+            group(address, label, vpc, (24, y, subnet_width, subnet_height), "subnet")
             node(address, "subnet", vpc)
 
         control_x = 288
-        route = "aws_route_table.isolated"
-        if "isolated" in resources.get("aws_route_table", {}):
+        route_name = 'public' if 'public' in resources.get('aws_route_table', {}) else 'isolated'
+        route = f'aws_route_table.{route_name}'
+        if route_name in resources.get("aws_route_table", {}):
             # The AWS route_table stencil includes example CIDRs as part of its icon geometry.
             resource(route, "Route table", vpc, control_x, 51, "router", "#8C4FFF")
             node(route, "route_table", vpc)
@@ -120,6 +124,14 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
         if "app" in resources.get("aws_security_group", {}):
             resource(security, "Security group", vpc, control_x, 118, "group_security_group", "#C94633")
             node(security, "security_group", vpc)
+        gateway = 'aws_internet_gateway.app'
+        if 'app' in resources.get('aws_internet_gateway', {}):
+            resource(gateway, 'Internet Gateway', vpc, control_x, 195, 'internet_gateway', '#8C4FFF')
+            node(gateway, 'internet_gateway', vpc)
+            for name, properties in resources.get('aws_route', {}).items():
+                if properties.get('route_table_id') == ref(f'{route}.id') and properties.get('gateway_id') == ref(f'{gateway}.id'):
+                    relation(route, gateway, 'gateway_reference', 'route_table_id, gateway_id', f'aws_route.{name}',
+                             [(360, 75), (360, 219)], 'exitX=1;exitY=0.5;entryX=1;entryY=0.5;')
         for name, instance in instances.items():
             address = f"aws_instance.{name}"
             subnet = next((item for item in subnet_y if instance["subnet_id"] == ref(f"{item}.id")), None)

@@ -8,8 +8,8 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dynamic = ["dependencies"]
 
-[tool.setuptools]
-packages = ["iac_agent"]
+[tool.setuptools.packages.find]
+include = ["iac_agent*"]
 
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }

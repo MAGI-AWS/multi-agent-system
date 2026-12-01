@@ -4,20 +4,24 @@ import argparse
 import json
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from .catalog import CHECKLIST
 from .providers import AgentError
 from .service import MAX_ANSWERS, MAX_REQUEST_LENGTH
 from .workflow import configured_workflow
+from .websites.intake import TOPICS as WEBSITE_TOPICS
 
 
 def answer_arg(text: str) -> dict:
     topic, _, value = text.partition("=")
-    if topic not in CHECKLIST or not 1 <= len(value.strip()) <= 1000 or "\0" in value:
+    if topic not in CHECKLIST.keys() | WEBSITE_TOPICS or not 1 <= len(value.strip()) <= 1000 or "\0" in value:
         raise argparse.ArgumentTypeError("Dùng --answer topic=giá_trị với topic từ câu hỏi, ví dụ region=Singapore.")
     return {"question_id": topic, "value": value.strip()}
 
 
 def main(argv=None) -> int:
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("text", help="Yêu cầu hạ tầng bằng tiếng Việt hoặc tiếng Anh.")
     parser.add_argument("--answer", action="append", type=answer_arg, default=[], metavar="TOPIC=VALUE")

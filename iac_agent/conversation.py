@@ -3,6 +3,8 @@
 
 def assistant_turn(run: dict) -> dict | None:
     status = run["status"]
+    if status == 'SUCCEEDED' and run.get('assistant_message'):
+        return {'role': 'assistant', 'kind': 'text', 'text': run['assistant_message']}
     if status == "WAITING_FOR_INPUT":
         questions = run.get("question_set", {}).get("questions", [])
         if questions:

@@ -59,9 +59,14 @@ def render_hcl(document):
         add("provider", fields, name)
     for name, fields in document.get("variable", {}).items():
         add("variable", fields, name)
+    for kind, sources in document.get("data", {}).items():
+        for name, fields in sources.items():
+            add("data", fields, kind, name)
     for kind, resources in document["resource"].items():
         for name, fields in resources.items():
             add("resource", fields, kind, name)
+    for name, fields in document.get("output", {}).items():
+        add("output", fields, name)
     return "\n\n".join(blocks) + "\n"
 
 
@@ -91,16 +96,18 @@ def load_hcl(candidate):
     parsed = hcl2.loads(candidate, serialization_options=PARSE_OPTIONS)
     document = dict(parsed)
     document["terraform"] = _single_block(parsed["terraform"])
-    for kind in ("provider", "variable"):
+    for kind in ("provider", "variable", "output"):
         if kind in parsed:
             document[kind] = {label: _block(fields)
                               for label, fields in _labeled_blocks(parsed[kind]).items()}
-    resources = {}
-    for block in parsed.get("resource", []):
-        for kind, names in block.items():
-            group = resources.setdefault(kind, {})
-            if group.keys() & names.keys():
-                raise ValueError("Duplicate resource name")
-            group.update((name, _block(fields)) for name, fields in names.items())
-    document["resource"] = resources
+    for block_kind in ("resource", "data"):
+        resources = {}
+        for block in parsed.get(block_kind, []):
+            for kind, names in block.items():
+                group = resources.setdefault(kind, {})
+                if group.keys() & names.keys():
+                    raise ValueError("Duplicate resource name")
+                group.update((name, _block(fields)) for name, fields in names.items())
+        if resources or block_kind == "resource":
+            document[block_kind] = resources
     return document

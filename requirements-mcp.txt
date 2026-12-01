@@ -1,0 +1,2 @@
+# Optional MCP retrieval/connection adapter.
+mcp==1.30.0

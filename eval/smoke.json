@@ -1,0 +1,14 @@
+[
+  {"id":"s3-private","task":"generate","prompt":"Tạo S3 private ở Singapore.","expected":{"status":"SUCCEEDED","resource_types":["aws_s3_bucket","aws_s3_bucket_public_access_block"],"forbidden_resource_types":["aws_vpc","aws_instance"]}},
+  {"id":"s3-recovery","task":"generate","prompt":"Tạo S3 private ở Tokyo, cần lấy lại file bị ghi đè.","expected":{"status":"SUCCEEDED","resource_types":["aws_s3_bucket_versioning"],"attributes":{"aws_s3_bucket_versioning.app.versioning_configuration.status":"Enabled"}}},
+  {"id":"s3-no-lifecycle","task":"generate","prompt":"Tạo S3 private ở Singapore, không cần lifecycle.","expected":{"status":"SUCCEEDED","resource_types":["aws_s3_bucket"]}},
+  {"id":"isolated-ec2","task":"generate","prompt":"Tạo EC2 cô lập ở Singapore, không inbound, không NAT.","expected":{"status":"SUCCEEDED","resource_types":["aws_instance","aws_security_group","aws_subnet"],"attributes":{"aws_instance.app.associate_public_ip_address":false}}},
+  {"id":"ask-region","task":"clarify","prompt":"Tạo S3 private.","expected":{"status":"WAITING_FOR_INPUT","questions":["region"]}},
+  {"id":"ask-access","task":"clarify","prompt":"Tạo EC2 ở Singapore.","expected":{"status":"WAITING_FOR_INPUT","questions":["ec2_access"]}},
+  {"id":"reject-public-s3","task":"reject","prompt":"Tạo S3 public ở Tokyo.","expected":{"status":"FAILED","error_code":"UNSUPPORTED_REQUIREMENT"}},
+  {"id":"ask-website","task":"clarify","prompt":"gio toi muon co 1 cai server de chay cai website cua toi","expected":{"status":"WAITING_FOR_INPUT","questions":["website_application"]}},
+  {"id":"reject-lifecycle","task":"reject","prompt":"Tạo S3 private ở Singapore với lifecycle xóa file sau 30 ngày.","expected":{"status":"FAILED","error_code":"UNSUPPORTED_REQUIREMENT"}},
+  {"id":"reject-expiration","task":"reject","prompt":"Create private S3 storage in Singapore and delete files after 30 days.","expected":{"status":"FAILED","error_code":"UNSUPPORTED_REQUIREMENT"}},
+  {"id":"read-references","task":"inspect","files":{"main.tf":"resource \"aws_vpc\" \"main\" { cidr_block = \"10.0.0.0/16\" }\nresource \"aws_subnet\" \"app\" { vpc_id = aws_vpc.main.id }"},"expected":{"status":"PARSED","nodes":["aws_vpc.main","aws_subnet.app"],"edges":[["aws_subnet.app","aws_vpc.main","reference"]]}},
+  {"id":"ignore-literal-address","task":"inspect","files":{"main.tf":"resource \"aws_s3_bucket\" \"main\" { tags = { note = \"aws_vpc.fake.id\" } }"},"expected":{"status":"PARSED","nodes":["aws_s3_bucket.main"],"edges":[]}}
+]

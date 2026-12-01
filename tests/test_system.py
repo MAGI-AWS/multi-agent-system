@@ -36,6 +36,16 @@ def local_run(request=REQUEST, answers=None, workflow=None):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_excluded_services_are_not_added_to_a_two_subnet_network(self):
+        for exclusion in ('không EC2, không S3', 'khong EC2, khong S3', 'no EC2, no S3'):
+            with self.subTest(exclusion=exclusion):
+                result = local_run('Tạo VPC 10.20.0.0/16 ở Frankfurt, subnet private 10.20.1.0/24 và 10.20.2.0/24, ' + exclusion)
+                self.assertEqual('SUCCEEDED', result['status'])
+                resources = load_hcl(result['files']['main.tf'])['resource']
+                self.assertEqual(2, len(resources['aws_subnet']))
+                self.assertNotIn('aws_instance', resources)
+                self.assertNotIn('aws_s3_bucket', resources)
+
     def test_clear_request_publishes_consistent_artifacts(self):
         result = local_run()
         self.assertEqual("SUCCEEDED", result["status"])
@@ -86,32 +96,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual("SUCCEEDED", local_run(request, both)["status"])
 
     def test_catalog_regression_for_seed_prompts(self):
-        path = Path(__file__).resolve().parents[2] / "eval" / "seed-vi.jsonl"
-        if not path.is_file():
-            self.skipTest("Workspace benchmark fixture is unavailable in standalone repo")
-        for case in map(json.loads, path.read_text(encoding="utf-8").splitlines()):
-            if case["profile"] != "mvp_static" or case["kind"] not in {"complete", "clarify", "unsupported"}:
-                continue
-            with self.subTest(case=case["id"]):
-                expected = case["expected"]
-                if case["kind"] == "unsupported":
-                    with self.assertRaises(AgentError) as err:
-                        local_run(case["prompt"])
-                    self.assertEqual(expected["reason_code"], err.exception.code)
-                    continue
-                result = local_run(case["prompt"])
-                self.assertEqual(expected["status"], result["status"])
-                if case["kind"] == "complete":
-                    continue
-                batches = expected["answers"]
-                if isinstance(batches, dict):
-                    batches = [batches]
-                answers = []
-                for batch, status in zip(batches, expected["statuses_after_answers"], strict=True):
-                    self.assertTrue(set(batch) <= {q["id"] for q in result["questions"]})
-                    answers.extend({"question_id": key, "value": value} for key, value in batch.items())
-                    result = local_run(case["prompt"], answers)
-                    self.assertEqual(status, result["status"])
+        from iac_agent.evaluation.runner import evaluate, load_cases
+
+        path = Path(__file__).resolve().parents[1] / "eval" / "smoke.json"
+        report = evaluate(load_cases(path), Workflow())
+        self.assertEqual(report["total"], report["behavior_passed"], report["cases"])
 
     def test_reviewer_blocks_public_ip_and_incorrect_bucket_reference(self):
         spec, _, _ = ready(*parse_intake(fixture_intake(REQUEST, [])))
@@ -270,6 +259,46 @@ def local_server():
 
 
 class APITests(unittest.TestCase):
+    def test_monthly_cost_api_and_idempotency(self):
+        from iac_agent.costs.planning import DEFAULT_USAGE
+
+        with local_server() as base, patch.dict('os.environ', {'IAC_COST_PROVIDER': 'disabled'}):
+            code, created = self.request(base, '/api/v1/runs', data={'text': 'Tạo S3 private ở Singapore.'})
+            self.assertEqual(202, code)
+            path = '/api/v1/runs/' + created['run_id']
+            completed = self.wait(base, path, {'SUCCEEDED'})
+            code, estimate = self.request(base, path + '/cost')
+            self.assertEqual(200, code)
+            self.assertIsNone(estimate['monthly_subtotal'])
+            code, first = self.request(base, path + '/cost', data={'usage': DEFAULT_USAGE}, key='cost-key')
+            self.assertEqual(200, code)
+            self.assertEqual('NOT_CONFIGURED', first['status'])
+            self.assertEqual(first, self.request(base, path + '/cost', data={'usage': DEFAULT_USAGE}, key='cost-key')[1])
+            self.assertEqual(409, self.request(base, path + '/cost', data={'usage': DEFAULT_USAGE | {'s3_storage_gb': 500}}, key='cost-key')[0])
+            self.assertEqual(400, self.request(base, path + '/cost', data={'usage': DEFAULT_USAGE | {'s3_storage_gb': -1}})[0])
+            self.assertEqual(completed['run_version'], self.request(base, path)[1]['run_version'])
+
+    def test_swagger_docs_and_schema_with_token_enabled(self):
+        with local_server() as base:
+            for path, marker in (("/docs", b"SwaggerUIBundle"), ("/redoc", b"redoc")):
+                code, body = self.request(base, path, token=False)
+                self.assertEqual(200, code)
+                self.assertIn(marker, body)
+            code, schema = self.request(base, "/openapi.json", token=False)
+            self.assertEqual(200, code)
+            self.assertIn("/api/v1/runs", schema["paths"])
+            self.assertEqual("bearer", schema["components"]["securitySchemes"]["HTTPBearer"]["scheme"])
+            self.assertEqual(401, self.request(base, "/api/v1/runs/" + "0" * 32, token=False)[0])
+
+            # Swagger submits requests from the API's own origin.
+            req = urllib.request.Request(base + "/api/v1/runs", data=b"{}", headers={
+                "Origin": base, "Authorization": "Bearer local-test-token", "Content-Type": "application/json",
+            })
+            with self.assertRaises(urllib.error.HTTPError) as raised:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(400, raised.exception.code)
+            self.assertEqual("INVALID_INPUT", json.loads(raised.exception.read())["error"]["code"])
+
     def test_http_validation_errors_and_cors(self):
         with local_server() as base:
             def request(path, *, method="GET", headers=None, data=None):

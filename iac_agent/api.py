@@ -8,11 +8,12 @@ from pathlib import PurePosixPath
 from typing import Annotated
 import zipfile
 
-from fastapi import FastAPI, Path, Request
+from fastapi import Depends, FastAPI, Path, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPBearer
 from starlette.exceptions import HTTPException
 
 from .service import RequestError, RunService, snapshot
@@ -20,7 +21,7 @@ from .service import RequestError, RunService, snapshot
 
 MAX_BODY_BYTES = 40_000
 RunID = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
-ArtifactName = Annotated[str, Path(pattern=r"^[a-z0-9_.-]{1,80}$")]
+ArtifactName = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.-]{1,80}$")]
 ARTIFACT_MEDIA_TYPES = {".json": "application/json", ".drawio": "application/xml"}
 
 
@@ -31,7 +32,7 @@ def _error(status: int, code: str, message: str | None = None) -> JSONResponse:
     return JSONResponse({"error": body}, status_code=status)
 
 
-async def read_submission(request: Request) -> tuple[dict, str | None]:
+async def read_submission(request: Request, *, maximum: int = MAX_BODY_BYTES) -> tuple[dict, str | None]:
     key = request.headers.get("Idempotency-Key")
     if key is not None and not 1 <= len(key.strip()) <= 128:
         raise RequestError(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key phải có từ 1 đến 128 ký tự.")
@@ -40,9 +41,13 @@ async def read_submission(request: Request) -> tuple[dict, str | None]:
         raise RequestError(415, "INVALID_CONTENT_TYPE", "Gửi Content-Type: application/json.")
     try:
         length = int(request.headers.get("Content-Length", "0"))
-        if not 1 <= length <= MAX_BODY_BYTES:
+        if not 1 <= length <= maximum:
             raise ValueError
-        payload = await request.body()
+        payload = bytearray()
+        async for chunk in request.stream():
+            payload.extend(chunk)
+            if len(payload) > maximum:
+                raise ValueError
         if len(payload) != length:
             raise ValueError
         body = json.loads(payload)
@@ -73,7 +78,7 @@ def _download(run: dict, filename: str) -> Response:
 
 def create_app(
     service: RunService, *, origin: str | None = None, token: str | None = None,
-    allow_same_origin: bool = False,
+    allow_same_origin: bool = True,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -82,8 +87,15 @@ def create_app(
         finally:
             await run_in_threadpool(service.close)
 
-    app = FastAPI(lifespan=lifespan, openapi_url=None, redirect_slashes=False)
+    app = FastAPI(
+        title="MAGI-AWS IaC API",
+        version="0.1.0",
+        lifespan=lifespan,
+        redirect_slashes=False,
+        dependencies=[Depends(HTTPBearer(auto_error=False))] if token else [],
+    )
     authorization = f"Bearer {token}".encode() if token else None
+    public_get_paths = {"/healthz", app.docs_url, app.redoc_url, app.openapi_url, app.swagger_ui_oauth2_redirect_url}
 
     @app.middleware("http")
     async def request_policy(request: Request, call_next):
@@ -98,7 +110,7 @@ def create_app(
                 })
             else:
                 response = _error(403, "ORIGIN_NOT_ALLOWED")
-        elif request.method == "GET" and request.url.path == "/healthz":
+        elif request.method == "GET" and request.url.path in public_get_paths:
             response = await call_next(request)
         elif request_origin and not (allowed_origin or same_origin):
             response = _error(403, "ORIGIN_NOT_ALLOWED", "Origin chưa được cấp quyền.")
@@ -133,6 +145,11 @@ def create_app(
     def health():
         return {"status": "ok"}
 
+    @app.get('/api/v1/observability', tags=['Observability'])
+    def observability():
+        from .telemetry import operational_status
+        return operational_status(service)
+
     @app.post("/api/v1/runs", status_code=202)
     async def create_run(request: Request):
         body, key = await read_submission(request)
@@ -150,5 +167,20 @@ def create_app(
     @app.get("/api/v1/runs/{run_id}/artifacts/{filename}")
     def get_artifact(run_id: RunID, filename: ArtifactName):
         return _download(service.store.get(run_id), filename)
+
+    # Composition root: the run API and project API share storage, not business logic.
+    from .projects.repository import SQLiteProjectRepository
+    from .projects.routes import add_project_routes
+    from .projects.service import ProjectService
+
+    add_project_routes(app, ProjectService(SQLiteProjectRepository(service.store.path)))
+    from .costs.routes import add_cost_routes
+    from .costs.service import CostRepository, MonthlyCostService
+
+    app.state.monthly_costs = MonthlyCostService(service.store, CostRepository(service.store.path))
+    add_cost_routes(app, app.state.monthly_costs)
+    from .knowledge import configured_knowledge
+    from .knowledge.routes import add_knowledge_routes
+    add_knowledge_routes(app, getattr(service.workflow, 'knowledge', None) or configured_knowledge())
 
     return app

@@ -290,11 +290,21 @@ def fixture_intake(request: str, answers: list[dict]) -> dict:
         if re.search(rf"\b{re.escape(word)}\b", text):
             unsupported.append(word)
     excluded = set()
-    for group in re.findall(r"(?:không cần|chưa cần|bỏ|without|no)\s+((?:vpc|ec2|s3)(?:\s*(?:,|và|or|and)\s*(?:vpc|ec2|s3))*)", text):
+    for group in re.findall(r"(?:không(?: cần)?|khong(?: can)?|chưa cần|bỏ|without|no)\s+((?:vpc|ec2|s3)(?:\s*(?:,|và|or|and)\s*(?:vpc|ec2|s3))*)", text):
         excluded.update(re.findall(r"\b(?:vpc|ec2|s3)\b", group))
     for word in ("vpc", "ec2", "s3"):
         if re.search(rf"\b{word}\b", text):
             facts[word] = word not in excluded
+    # The offline fixture must refuse requirements its templates cannot implement.
+    # Keep a negated feature mention from turning a supported request into a refusal.
+    lifecycle_text = re.sub(
+        r"(?:không cần|không dùng|chưa cần|without|no)\s+(?:s3\s+)?(?:lifecycle|retention)\b", "", text,
+    )
+    if facts.get("s3") and (
+        re.search(r"\b(?:lifecycle|retention|object lock|glacier)\b", lifecycle_text)
+        or re.search(r"(?:xóa|xoá|xoa|delete|expire).{0,40}(?:sau|after)\s*\d+\s*(?:ngày|ngay|days?)\b", lifecycle_text)
+    ):
+        unsupported.append("S3 lifecycle/retention")
     for kind in ("ec2", "s3"):
         if facts.get(kind) and (count := re.search(rf"\b(\d+)\s+{kind}\b", text)):
             facts[f"{kind}_count"] = int(count[1])

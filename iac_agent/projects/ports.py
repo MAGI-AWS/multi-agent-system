@@ -1,0 +1,13 @@
+"""Application-owned storage contract; adapters must provide atomic CAS writes."""
+
+from typing import Protocol
+
+from .domain import Revision
+
+
+class ProjectRepository(Protocol):
+    def create(self, name: str, revision: Revision, *, owner: str, key: str | None) -> dict: ...
+    def get(self, project_id: str, *, owner: str, revision: int | None = None) -> dict: ...
+    def history(self, project_id: str, *, owner: str) -> list[dict]: ...
+    def append(self, project_id: str, expected_revision: int, revision: Revision,
+               *, owner: str, key: str | None) -> dict: ...

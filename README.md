@@ -1,16 +1,37 @@
 # Multi-Agent IaC API
 
-API dùng FastAPI và Uvicorn cho pipeline `Planner → Write & Check → Reviewer → Draw`. Orchestrator lưu tiến trình, chờ câu trả lời khi cần và giới hạn hai lượt sửa. Planner chốt yêu cầu, DoD và thiết kế. Writer trả tham số có kiểu, renderer xuất `main.tf`. Reviewer đối chiếu cấu hình đã đọc từ chính file đó với DoD. Lỗi chọn subnet quay về Planner, lỗi tham số quay về Writer. Tool draw.io xuất sơ đồ từ cấu hình đã qua Review. Catalog hỗ trợ VPC/subnet IPv4 cô lập, một EC2 cô lập và một S3 private trong các region liệt kê trong [catalog](iac_agent/catalog.py).
+API dùng FastAPI và Uvicorn cho pipeline `Planner → Write & Check → Reviewer → Draw`. Orchestrator lưu tiến trình, chờ câu trả lời khi cần và giới hạn hai lượt sửa. Planner chốt yêu cầu, DoD và thiết kế. Writer trả tham số có kiểu, renderer xuất `main.tf`. Reviewer đối chiếu cấu hình đã đọc từ chính file đó với DoD. Lỗi chọn subnet quay về Planner, lỗi tham số quay về Writer. Tool draw.io xuất sơ đồ từ cấu hình đã qua Review. Catalog cũ hỗ trợ VPC/subnet IPv4 cô lập, một EC2 cô lập và một S3 private. Profile web server mới tiếp nhận nhu cầu chạy website, hỏi thông tin thiếu và sinh EC2 public HTTP với SSM; xem [website assistance](docs/development.md#website-server-assistance).
+
+[Đánh giá hiện trạng, đối chiếu các nền tảng và kiến trúc/roadmap v2](docs/architecture-v2.md).
+Generation hiện vẫn theo catalog bên trên. Nền tảng v2 đã có import Terraform
+nhiều file/ZIP, đọc topology, revisions, source/topology diff và xuất bản nháp
+qua API/CLI. [Cấu trúc module, cách dùng và quy ước phát triển](docs/development.md).
+
+```bash
+# Sau setup, đọc một dự án Terraform có sẵn; không gọi model hoặc AWS.
+.venv/bin/python -m iac_agent.projects /path/to/project --out .iac-agent/inspection
+
+# Baseline nội bộ: tạo mới, hỏi lại, từ chối đúng và đọc topology.
+.venv/bin/python -m iac_agent.evaluation --cases eval/smoke.json
+```
+
+Các endpoint mới nằm trong mục **Projects** của Swagger `/docs`. Import chỉ là
+phân tích source, chưa phải kiểm chứng Terraform: metadata ghi `NOT_RUN`, ZIP ghi
+rõ `DRAFT`. Vòng agent sửa code, MCP và verifier jobs sẽ được nối vào nền tảng này.
 
 ## Cài đặt
 
-Từ `multi-agent-system/`, dùng Python 3.12.
+Sau khi cài `uv`, chạy từ root repo `multi-agent-system/`:
 
 ```bash
-python3.12 -m venv .venv
+./scripts/setup.sh
 source .venv/bin/activate
-python -m pip install -r requirements.txt
 ```
+
+Script dùng `uv` tạo `.venv` với Python 3.12, cài `requirements.txt` và package của
+repo. Chạy lại sẽ dùng môi trường hiện có. Sau đó chạy CLI hoặc API theo hướng dẫn
+bên dưới. Các dependency tùy chọn cho Bedrock, LangGraph và Langfuse cài thêm theo
+phần cấu hình tương ứng.
 
 ## Chạy pipeline độc lập
 
@@ -38,6 +59,10 @@ python3 -m iac_agent
 ```
 
 Server nghe ở `http://127.0.0.1:8000` và lưu run cùng nội dung artifact trong `.iac-agent/runs.sqlite`. Dùng `--out` của CLI để xuất artifact thành các file local. Chế độ mặc định `fixture` dùng bộ đọc câu mẫu offline. Để dùng từ app local tại origin khác, đặt `IAC_ALLOWED_ORIGIN=http://localhost:5173`. Nếu cấu hình `IAC_API_TOKEN`, các endpoint run và artifact cần header `Authorization: Bearer <token>`. API local dùng một tiến trình trên mỗi database.
+
+Swagger UI: `http://127.0.0.1:8000/docs`. OpenAPI schema: `/openapi.json`.
+Trang tài liệu mở được khi bật token; bấm **Authorize** và nhập giá trị
+`IAC_API_TOKEN` để gọi các endpoint được bảo vệ.
 
 ```bash
 curl -sS http://127.0.0.1:8000/api/v1/runs \
@@ -68,18 +93,78 @@ Ví dụ gửi câu trả lời từ snapshot `WAITING_FOR_INPUT`:
 
 ## Chọn provider và workflow
 
+Từ root repo, tạo file cấu hình:
+
+```bash
+cp .env.example .env
+```
+
+Điền provider, model và API key trong `.env`, rồi khởi động lại API/CLI. Hai lệnh
+`python -m iac_agent` và `python -m iac_agent.cli` tự nạp file này. Biến đã export
+trong terminal được ưu tiên. `.env` đã nằm trong `.gitignore`.
+
+Ví dụ DeepSeek:
+
+```dotenv
+IAC_LLM_PROVIDER=deepseek
+DEEPSEEK_API_KEY=your-api-key
+IAC_VALIDATION=catalog
+```
+
+Hoặc Gemini Developer API:
+
+```dotenv
+IAC_LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-api-key
+IAC_MODEL_ID=your-gemini-model-id
+IAC_VALIDATION=catalog
+```
+
+Thay `your-gemini-model-id` bằng model khả dụng với key của bạn và hỗ trợ JSON
+output qua `generateContent`. Gemini yêu cầu chọn model rõ ràng. Key chỉ đặt ở
+backend/core `.env`, không đặt trong frontend hoặc gửi trong request của trình duyệt.
+
+`catalog` phù hợp để thử lời gọi model mà chưa cần Terraform CLI. Muốn kiểm tra
+bằng Terraform, chọn `IAC_VALIDATION=terraform` và cấu hình mirror/lockfile bên dưới.
+`DEEPSEEK_API_KEY`/`GEMINI_API_KEY`/`IAC_LLM_API_KEY` dùng gọi model; `IAC_API_TOKEN` là token bảo vệ
+API local, nhập vào nút **Authorize** trong Swagger nếu bật.
+
 | Provider | Cấu hình |
 | --- | --- |
 | `fixture` | Mặc định, chạy offline. |
 | `openai-compatible` | Đặt `IAC_LLM_PROVIDER=openai-compatible`, `IAC_LLM_BASE_URL` là URL gốc của API (ví dụ `https://llm.example.com/v1`) và `IAC_MODEL_ID`. Adapter gọi `POST /chat/completions`. Đặt `IAC_LLM_API_KEY` nếu API dùng Bearer token. Nếu endpoint không hỗ trợ `response_format`, đặt `IAC_LLM_JSON_MODE=0`. Model vẫn cần trả JSON theo schema. |
 | `deepseek` | Đặt `DEEPSEEK_API_KEY` và `IAC_LLM_PROVIDER=deepseek`. `IAC_MODEL_ID` mặc định `deepseek-flash`, có thể đổi sang model hỗ trợ JSON mode. [DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode/) |
+| `gemini` | Đặt `IAC_LLM_PROVIDER=gemini`, `GEMINI_API_KEY` và `IAC_MODEL_ID`. Adapter dùng Gemini Developer API, `generateContent` và `responseMimeType=application/json`. Không cần Google SDK hoặc AWS credentials. [Gemini API](https://ai.google.dev/api/generate-content) |
 | `bedrock` | Cài `pip install -r requirements-bedrock.txt`. Đặt `IAC_LLM_PROVIDER=bedrock`, `AWS_REGION` và `IAC_MODEL_ID` là model ID hoặc inference profile hỗ trợ Converse. Dùng AWS credential chain với quyền gọi model. [Bedrock Converse](https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse.html) |
 
-Các vai dùng adapter chung do cấu hình chọn lúc khởi động. Provider dùng giao thức riêng có thể đi qua một gateway OpenAI-compatible hoặc thêm adapter theo giao diện `Model.generate` trong `iac_agent/providers.py`.
+Các vai dùng adapter chung do cấu hình chọn lúc khởi động. Các adapter nằm trong
+`iac_agent/llm/` và tuân theo `Model.generate(prompt, context) -> dict`;
+`iac_agent/providers.py` giữ các import cũ hoạt động. Đổi provider không cần sửa
+workflow. Adapter xử lý giao thức và JSON; workflow vẫn kiểm tra schema nghiệp vụ.
+
+`IAC_MODEL_TIMEOUT` giới hạn mỗi lời gọi (1–180 giây). Có thể đặt
+`IAC_MODEL_MAX_TOKENS=8192` khi cần câu trả lời dài hơn; chọn giới hạn phù hợp với
+model và ngân sách. Nếu không đặt, DeepSeek/Bedrock giữ mức 1800 token hiện có,
+Gemini và API tương thích dùng mặc định của provider. Gemini có thể tính cả thinking
+tokens vào giới hạn đầu ra. Câu trả lời bị cắt hoặc JSON sai không được xem là thành công.
+HTTP 408/429/5xx và lỗi mạng được đánh dấu có thể retry; HTTP 401/403 không tự retry.
+Workflow sở hữu giới hạn retry, adapter gửi đúng một request mỗi lần gọi.
 
 Chọn workflow bằng `IAC_WORKFLOW`. `python` là mặc định. Sau khi cài `pip install -r requirements-langgraph.txt`, đặt `IAC_WORKFLOW=langgraph` để chạy thiết kế của Planner, Write & Check, Reviewer và Export bằng LangGraph. Hai engine dùng chung các node. API lưu checkpoint yêu cầu trong SQLite.
 
 Để bật Bedrock Guardrails cho input, cài `requirements-bedrock.txt` và đặt cả `IAC_BEDROCK_GUARDRAIL_ID` lẫn `IAC_BEDROCK_GUARDRAIL_VERSION`, cùng AWS region và quyền `bedrock:ApplyGuardrail`. Có thể kết hợp guardrail với DeepSeek. Để bật Langfuse, cài `requirements-langfuse.txt`, cấu hình các key của Langfuse và đặt `IAC_LANGFUSE=1`. Trace chỉ gửi metadata của run và các bước.
+
+## Ước tính chi phí tháng
+
+Mỗi run thành công xuất thêm `monthly-cost.json`: nguồn Terraform theo SHA-256,
+giả định sử dụng theo tháng, từng dòng dịch vụ và các khoản chưa tính. Khi bật
+AWS Pricing Calculator, workflow tự tính một kịch bản ban đầu. Web có tab
+**Monthly cost** để chỉnh mức sử dụng, tính lại và tải báo cáo mới nhất. Các run
+cũ có thể mở tab này và tính chi phí mà không cần sinh lại Terraform.
+
+Cài SDK vào đúng môi trường backend, rồi đặt `IAC_COST_PROVIDER=aws-calculator`
+và `AWS_PROFILE` trong `.env`. API key DeepSeek/Gemini không dùng để lấy giá AWS.
+Hướng dẫn IAM, giới hạn và API: [Monthly cost integration](docs/monthly-cost.md).
 
 ## Profile kiểm tra
 
