@@ -7,6 +7,7 @@ from ..diagram import diagram
 from ..terraform import json_text, sha256
 from ..terraform_cli import terraform_checks
 from ..providers import AgentError
+from ..clarification import clarify
 from .intake import PROMPT, VERSION, fixture, ground_unknown_application, parse, resolve, vietnamese
 from .terraform import guide, render, verify
 
@@ -21,6 +22,8 @@ def run_website(request, answers, update, *, generate=None, frozen=None, validat
         facts = ground_unknown_application(facts, request, answers)
         spec, pending = resolve(facts, extra, vi)
         if pending:
+            pending = clarify(pending, generate=generate, request=request, answers=answers,
+                              evidence={'facts': facts, 'additional_requirements': extra})
             return {'status': 'WAITING_FOR_INPUT', 'questions': [pending], 'assumptions': []}
         requirements = {'catalog_version': VERSION, 'profile': 'web_server', 'facts': facts, 'spec': spec,
                         'assumptions': [{'field': 'network', 'value': 'public HTTP, SSM administration',

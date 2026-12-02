@@ -1,5 +1,7 @@
 """Optional AWS Converse model and independent Bedrock Guardrails adapters."""
 
+from ..tracing import observe, current_update
+
 import json
 
 from .contracts import AgentError, decode_object
@@ -33,6 +35,7 @@ class Bedrock:
         self.max_tokens = max_tokens
         self.name = f"bedrock:{model_id}"
 
+    @observe('model.generate', 'generation')
     def generate(self, prompt: str, context: dict) -> dict:
         try:
             result = self.client.converse(

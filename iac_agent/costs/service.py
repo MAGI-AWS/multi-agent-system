@@ -12,6 +12,7 @@ from ..hcl import load_hcl
 from ..service import RequestError
 from .aws import estimate_configured
 from .planning import DEFAULT_USAGE, plan_cost
+from ..tracing import observe
 
 
 class CostRepository:
@@ -64,6 +65,7 @@ class MonthlyCostService:
             return json.loads(run["files"]["monthly-cost.json"])
         return plan_cost(load_hcl(source), DEFAULT_USAGE, digest)
 
+    @observe('pricing.calculate', 'tool')
     def calculate(self, run_id, body, key=None):
         if not isinstance(body, dict) or set(body) != {"usage"}:
             raise RequestError(400, "INVALID_COST_USAGE", "Body must contain only usage.")

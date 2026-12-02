@@ -81,6 +81,13 @@ class WorkflowTests(unittest.TestCase):
                          {(cell["source"], cell["target"]) for cell in connectors})
         self.assertTrue(all("edgeStyle=orthogonalEdgeStyle" in cell["style"] and "dashed=1" in cell["style"]
                             for cell in connectors))
+        ordered = list(xml.iter('mxCell'))
+        backgrounds = [i for i, cell in enumerate(ordered) if 'container=1;' in cell.get('style', '')]
+        foreground = [i for i, cell in enumerate(ordered) if cell.get('vertex') == '1' and 'container=1;' not in cell.get('style', '')]
+        self.assertLess(max(backgrounds), min(foreground))
+        self.assertIn('magiDetail=1;', cells['aws_route_table.isolated']['style'])
+        self.assertIn('magiDetail=1;', cells['aws_security_group.app']['style'])
+        self.assertNotIn('magiDetail=1;', cells['aws_instance.app']['style'])
         checks = {check["id"]: check for check in result["report"]["checks"]}
         self.assertEqual("PASS", checks["terraform.hcl"]["status"])
         self.assertEqual("SKIPPED", checks["terraform.validate"]["status"])

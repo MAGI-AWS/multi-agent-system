@@ -1,5 +1,7 @@
 """Gemini Developer API adapter using native generateContent JSON mode."""
 
+from ..tracing import observe, current_update
+
 import json
 import re
 import urllib.request
@@ -22,6 +24,7 @@ class Gemini:
         self.max_tokens = max_tokens
         self.headers = {"Content-Type": "application/json", "x-goog-api-key": key}
 
+    @observe('model.generate', 'generation')
     def generate(self, prompt: str, context: dict) -> dict:
         generation = {"responseMimeType": "application/json"}
         if self.max_tokens is not None:

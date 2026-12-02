@@ -32,10 +32,26 @@ class RunStore:
                     response TEXT NOT NULL,
                     PRIMARY KEY (scope, key)
                 );
+                CREATE TABLE IF NOT EXISTS run_trace_links (
+                    run_id TEXT NOT NULL,
+                    job INTEGER NOT NULL,
+                    payload TEXT NOT NULL,
+                    PRIMARY KEY (run_id, job)
+                );
             """)
 
     def _connect(self):
         return sqlite3.connect(self.path, timeout=15)
+
+    def trace_link(self, run_id, job, value=None):
+        """IDs only; separate metadata must not change a run's optimistic version."""
+        with closing(self._connect()) as conn, conn:
+            if value:
+                conn.execute('INSERT OR REPLACE INTO run_trace_links VALUES (?, ?, ?)',
+                             (run_id, job, _encode(value)))
+            row = conn.execute('SELECT payload FROM run_trace_links WHERE run_id=? AND job=?',
+                               (run_id, job)).fetchone()
+            return json.loads(row[0]) if row else {}
 
     @contextmanager
     def _write(self):

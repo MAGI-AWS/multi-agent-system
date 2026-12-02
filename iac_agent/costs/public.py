@@ -1,6 +1,6 @@
 """Credential-free estimates from the public files behind AWS's pricing pages."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
@@ -9,9 +9,11 @@ import io
 import json
 import re
 import time
+from threading import Lock
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .aws import PricingError
+from ..tracing import observe
 
 WEBSITE = "https://b0.p.awsstatic.com"
 PRICE_LIST = "https://pricing.us-east-1.amazonaws.com"
@@ -36,7 +38,7 @@ def _cached_document(url, period):
         request = Request(
             url, headers={"Accept": "application/json", "Accept-Encoding": "gzip"}
         )
-        with build_opener(NoRedirect()).open(request, timeout=6) as response:
+        with build_opener(NoRedirect()).open(request, timeout=3) as response:
             data = response.read(MAX_DOCUMENT + 1)
             if len(data) > MAX_DOCUMENT:
                 raise ValueError("size")
@@ -97,7 +99,8 @@ class PublicPricing:
     def __init__(self, fetch=public_document):
         self.fetch = fetch
 
-    def _line(self, line, region):
+    def _line(self, line, region, fetch=None):
+        fetch = fetch or self.fetch
         entry = {**line, "status": "UNPRICED", "monthly_cost": None}
         try:
             if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d", region or ""):
@@ -106,7 +109,7 @@ class PublicPricing:
                 url = (
                     f"{PRICE_LIST}/offers/v1.0/aws/AmazonS3/current/{region}/index.json"
                 )
-                document, fetched = self.fetch(url)
+                document, fetched = fetch(url)
                 matches = []
                 for sku, product in document["products"].items():
                     attributes = {
@@ -144,7 +147,7 @@ class PublicPricing:
                 publication = document["publicationDate"]
                 rate = sku
             else:
-                locations, _ = self.fetch(
+                locations, _ = fetch(
                     f"{WEBSITE}/locations/1.0/aws/current/locations.json"
                 )
                 names = [
@@ -164,7 +167,7 @@ class PublicPricing:
                             "This operating system needs a separate price estimate."
                         )
                     url = f"{WEBSITE}/pricing/2.0/meteredUnitMaps/ec2/USD/current/ec2-ondemand-without-sec-sel/{quote(location, safe='')}/{system}/index.json"
-                    document, fetched = self.fetch(url)
+                    document, fetched = fetch(url)
                     rows = document["regions"][location].values()
                     matches = [
                         row
@@ -183,7 +186,7 @@ class PublicPricing:
                     and line["unit"] == "GB-Mo"
                 ):
                     url = f"{WEBSITE}/pricing/2.0/meteredUnitMaps/ec2/USD/current/ebs.json"
-                    document, fetched = self.fetch(url)
+                    document, fetched = fetch(url)
                     item = document["regions"][location][
                         "Storage General Purpose gp3 GB Mo"
                     ]
@@ -210,11 +213,29 @@ class PublicPricing:
             entry["reason"] = "The public AWS price format could not be verified."
         return entry
 
+    @observe('pricing.public.lookup', 'tool')
     def estimate(self, plan):
+        # Share both successful and failed reads within one estimate. In particular,
+        # three S3 lines must not download/retry the same regional catalog three times.
+        documents, lock = {}, Lock()
+        def fetch_once(url):
+            with lock:
+                owner = url not in documents
+                if owner:
+                    documents[url] = Future()
+                future = documents[url]
+            if owner:
+                try:
+                    future.set_result(self.fetch(url))
+                except PricingError as error:
+                    future.set_exception(error)
+                except Exception:
+                    future.set_exception(PricingError('Public AWS prices are temporarily unavailable. Try again later.'))
+            return future.result()
         with ThreadPoolExecutor(max_workers=3) as executor:
             lines = list(
                 executor.map(
-                    lambda line: self._line(line, plan["region"]), plan["lines"]
+                    lambda line: self._line(line, plan["region"], fetch_once), plan["lines"]
                 )
             )
         priced = [line for line in lines if line["status"] == "PRICED"]

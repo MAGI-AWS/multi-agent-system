@@ -1,5 +1,7 @@
 """Chat Completions transport for DeepSeek and compatible model endpoints."""
 
+from ..tracing import observe, current_update
+
 import json
 import urllib.request
 from urllib.parse import urlsplit
@@ -24,6 +26,7 @@ class OpenAICompatible:
             self.headers["Authorization"] = f"Bearer {key}"
         self.name = f"{provider}:{model_id}"
 
+    @observe('model.generate', 'generation')
     def generate(self, prompt: str, context: dict) -> dict:
         data = {
             "model": self.model_id,
@@ -43,6 +46,8 @@ class OpenAICompatible:
             method="POST",
         )
         result = post_json(request, timeout=self.timeout)
+        usage = result.get("usage", {})
+        current_update(usage_details={key: value for key, value in {"input": usage.get("prompt_tokens"), "output": usage.get("completion_tokens")}.items() if type(value) is int})
         try:
             choice = result["choices"][0]
             if choice.get("finish_reason") != "stop":

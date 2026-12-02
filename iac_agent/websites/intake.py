@@ -96,12 +96,13 @@ QUESTIONS = {
         'What does your website do, or which technology does it use?',
         'For example: a company site, shop, WordPress, Node.js or Python. Describe its purpose if you do not know the technology.'),
     'website_region': ('Người dùng website chủ yếu ở đâu, và bạn muốn đặt server ở khu vực AWS nào?',
-        'Bạn có thể chọn Singapore, Tokyo hoặc nhập mã AWS region. Mình sẽ dùng khu vực bạn chọn.',
-        'Where should the website server run?', 'Choose Singapore, Tokyo or another supported AWS region.'),
+        'Region là vị trí đặt server và dữ liệu. Ưu tiên khu vực gần người truy cập để đo độ trễ tốt hơn; giá và dịch vụ hỗ trợ có thể khác nhau. Bạn có thể chọn bên dưới hoặc nhập mã region khác.',
+        'Where should the website server run?',
+        'A region is where your server and data live. Start near your visitors, then compare measured latency, prices and service availability. Choose below or enter another supported region.'),
     'website_size': ('Bạn muốn bắt đầu với cấu hình nào?',
-        'Nhỏ (t3.micro): thử nghiệm ít tải. Cân bằng (t3.small): có thêm tài nguyên. Lớn hơn (t3.medium): thêm dư địa. Đây không phải cam kết về số lượt truy cập; chi phí cần tính riêng.',
+        'Các lựa chọn dưới đây là thông số máy, chưa phải kết quả đo sức tải ứng dụng. Bạn có thể hỏi tư vấn trước khi chọn.',
         'Which starting server size would you like?',
-        'Small (t3.micro) for a light trial, balanced (t3.small) for more resources, or larger (t3.medium). Capacity and monthly cost depend on actual usage.'),
+        'The choices below describe server resources, not measured application capacity. You can ask for advice before choosing.'),
     'website_delivery': ('Bạn muốn chuẩn bị server trước hay chạy sẵn Docker image của website?',
         'Chuẩn bị server: tạo máy và trang kiểm tra Nginx, sau đó bạn cài website qua AWS Session Manager. Nếu đã có Docker image công khai, mình có thể cấu hình chạy image đó.',
         'Prepare the server first, or run your public Docker image?',
@@ -119,8 +120,18 @@ def question(topic, vi, reason=None):
     options = {'website_region': ['Singapore', 'Tokyo', 'Frankfurt'],
                'website_size': ['Nhỏ / small (t3.micro)', 'Cân bằng / balanced (t3.small)', 'Lớn hơn / larger (t3.medium)'],
                'website_delivery': ['Chuẩn bị server trước / prepare server', 'Chạy public Docker image / container']}.get(topic, [])
+    choices = [{'value': x, 'label': x} for x in options]
+    # Only catalog facts belong here; workload-specific advice is model generated.
+    if topic == 'website_size':
+        descriptions = [f'2 vCPU · {memory} GiB RAM' for memory in (1, 2, 4)]
+        for choice, description in zip(choices, descriptions):
+            choice['description'] = description
+    elif topic == 'website_region':
+        descriptions = ['Singapore · ap-southeast-1', 'Japan · ap-northeast-1', 'Germany · eu-central-1']
+        for choice, description in zip(choices, descriptions):
+            choice['description'] = description
     return {'id': topic, 'topic': topic, 'prompt': prompt, 'reason': reason or explanation,
-            'answer_schema': {'type': 'string'}, 'options': [{'value': x, 'label': x} for x in options]}
+            'answer_schema': {'type': 'string'}, 'options': choices}
 
 
 def fixture(request, answers):

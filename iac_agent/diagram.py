@@ -67,7 +67,8 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
             shape = f"shape={AWS4}{icon};strokeColor=none;"
         vertex(address, label, parent, (x, y, ICON_SIZE, ICON_SIZE), shape +
                f"fillColor={color};verticalLabelPosition=bottom;verticalAlign=top;align=center;"
-               "fontColor=#232F3E;fontSize=12;html=0;aspect=fixed;")
+               "fontColor=#232F3E;fontSize=12;html=0;aspect=fixed;" +
+               ("magiDetail=1;" if address.startswith(("aws_route_table.", "aws_security_group.")) else ""))
 
     def node(address, kind, parent):
         graph["nodes"].append({"id": address, "type": kind, "parent": parent})
@@ -78,7 +79,7 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
         edge = ET.SubElement(cells, "mxCell", {
             "id": f"{kind}:{source}:{target}", "edge": "1", "source": source, "target": target,
             "parent": "aws_vpc.app",
-            "style": "edgeStyle=orthogonalEdgeStyle;rounded=0;dashed=1;endArrow=classic;"
+            "style": "magiDetail=1;edgeStyle=orthogonalEdgeStyle;rounded=0;dashed=1;endArrow=classic;"
                      "html=0;strokeColor=#3D4E63;dashPattern=3 3;" + anchors,
         })
         geometry = ET.SubElement(edge, "mxGeometry", {"relative": "1", "as": "geometry"})
@@ -150,6 +151,17 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
         resource("aws_s3_bucket.app", "Private S3", "region", x, 76 if has_vpc else 34, "s3", "#7AA116", service_icon=True)
         node("aws_s3_bucket.app", "s3", "region")
 
+    # Decode the large containers first and keep all foreground resources after
+    # connectors. Their parent links retain real Draw.io nesting for editing.
+    def paint_order(cell):
+        if cell.get("vertex") != "1":
+            return (1 if cell.get("edge") == "1" else -1, 0)
+        if "container=1;" in cell.get("style", ""):
+            geometry = cell.find("mxGeometry")
+            return (0, -float(geometry.get("width")) * float(geometry.get("height")))
+        return (2, 0)
+
+    cells[:] = sorted(cells, key=paint_order)
     identifiers = {cell.attrib["id"] for cell in cells}
     if len(identifiers) != len(cells) or any(
         cell.get(attribute) not in identifiers

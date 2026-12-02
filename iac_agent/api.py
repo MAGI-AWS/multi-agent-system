@@ -117,7 +117,16 @@ def create_app(
         elif authorization and not hmac.compare_digest(request.headers.get("Authorization", "").encode(), authorization):
             response = _error(401, "UNAUTHORIZED", "Cần Bearer token hợp lệ.")
         else:
-            response = await call_next(request)
+            from .tracing import span, incoming
+            if request.method == 'POST':
+                parent, session_id = incoming(request.headers)
+                with span('engine.request', 'tool', session_id=session_id, parent=parent,
+                          metadata={'method': request.method, 'path': request.url.path}) as observation:
+                    response = await call_next(request)
+                    if response.status_code >= 400:
+                        observation.update(level='ERROR', status_message=f'HTTP {response.status_code}')
+            else:
+                response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         if allowed_origin:

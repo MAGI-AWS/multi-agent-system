@@ -1,5 +1,7 @@
 """Orchestrate planning, writing, review and publication."""
 
+from .tracing import observe
+
 from dataclasses import dataclass
 import json
 import os
@@ -7,6 +9,7 @@ import re
 from typing import Literal, Protocol, TypedDict
 
 from . import catalog
+from .clarification import clarify
 from .diagram import diagram
 from .providers import AgentError, configured_providers
 from .review import inspect_hcl, report_checks
@@ -108,6 +111,7 @@ class Workflow:
             self.guardrail.check(json.dumps(context, ensure_ascii=False))
         return context
 
+    @observe('workflow.intake', 'agent')
     def _intake(self, request: str, answers: list[dict]) -> tuple[dict, list[str]]:
         context = self._input_context(request, answers)
         if self.model:
@@ -130,6 +134,9 @@ class Workflow:
             facts, unsupported = self._intake(request, answers)
             spec, questions, assumptions = catalog.ready(facts, unsupported)
             if questions:
+                questions = [clarify(question, generate=self._generate if self.model else None,
+                    request=request, answers=answers, evidence={'facts': facts, 'unsupported': unsupported})
+                    for question in questions]
                 return {"status": "WAITING_FOR_INPUT", "questions": questions, "assumptions": assumptions}
             requirements = {
                 "catalog_version": catalog.CATALOG_VERSION,
@@ -167,6 +174,7 @@ class Workflow:
         builder.add_edge("publish", END)
         return builder.compile()
 
+    @observe('workflow.plan', 'agent')
     def _plan(self, state: GraphState) -> GraphState:
         context = state["context"]
         context.update("DESIGN", {"requirements": context.requirements})
@@ -189,6 +197,7 @@ class Workflow:
             design = expected
         return {"stage": "write_and_check", "design": design, **({"knowledge": knowledge} if knowledge else {})}
 
+    @observe('workflow.write_and_check', 'agent')
     def _write_and_check(self, state: GraphState) -> GraphState:
         context = state["context"]
         spec = context.requirements["spec"]
@@ -220,6 +229,7 @@ class Workflow:
         state["context"].update("REPAIRING")
         return {"stage": target, "checks": checks}
 
+    @observe('workflow.review', 'agent')
     def _review(self, state: GraphState) -> GraphState:
         candidate = state["candidate"]
         if candidate.document is None:
@@ -264,6 +274,7 @@ class Workflow:
             "status": "FAILED", "error": {"code": code, "message": message}, "report": self._report(candidate, checks),
         }}
 
+    @observe('workflow.publish', 'tool')
     def _publish(self, state: GraphState) -> GraphState:
         context = state["context"]
         candidate = state["candidate"]

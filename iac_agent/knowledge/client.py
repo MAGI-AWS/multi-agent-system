@@ -1,5 +1,7 @@
 """Optional MCP protocol adapter. Only explicitly allowed read tools are callable."""
 
+from ..tracing import observe
+
 import asyncio
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -81,6 +83,7 @@ class McpEndpoint:
                         "structured": result.structuredContent,
                     }
 
+    @observe('mcp.call', 'tool')
     def request(self, operation="list", arguments=None):
         allowed = {
             "terraform": {"list", "search_provider_docs", "get_provider_details"},

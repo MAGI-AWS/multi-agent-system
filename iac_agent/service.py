@@ -5,6 +5,7 @@ Imports below preserve the existing RunStore/RequestError entry points.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 import logging
 from time import monotonic
 import uuid
@@ -20,6 +21,7 @@ from .contracts import (
     submission,
 )
 from .repository import RunStore
+from .tracing import observe, current_update, headers as trace_headers, incoming, span
 
 __all__ = [
     "RunService",
@@ -63,7 +65,20 @@ class RunService:
             self.telemetry.close()
 
     def _submit(self, run_id, job):
-        self.executor.submit(self._process, run_id, job)
+        link = trace_headers()
+        if link:
+            self.store.trace_link(run_id, job, link)
+        self.executor.submit(copy_context().run, self._traced_process, run_id, job, bool(link))
+
+    def _traced_process(self, run_id, job, inherited):
+        link = self.store.trace_link(run_id, job) if not inherited else {}
+        if link:
+            parent, session_id = incoming(link)
+            with span('engine.resume', 'agent', parent=parent, session_id=session_id,
+                      metadata={'run_id': run_id, 'job': job}):
+                self._process(run_id, job)
+        else:
+            self._process(run_id, job)
 
     def create(self, body, key):
         if set(body) != {"text"}:
@@ -129,6 +144,7 @@ class RunService:
             self._submit(run_id, job)
         return accepted
 
+    @observe('engine.run', 'agent')
     def _process(self, run_id, job):
         run = self.store.get(run_id)
         if run["job"] != job or run["status"] in TERMINAL | {"WAITING_FOR_INPUT"}:
@@ -179,6 +195,9 @@ class RunService:
         if reply is not None:
             result["messages"] = [*conversation(run), reply]
         self.store.update(run_id, job, result)
+        current_update(output={'run_id': run_id, 'status': result['status'], 'report': result.get('report'),
+                               'error': result.get('error')}, metadata={'run_id': run_id, 'job': job},
+                       **({'level': 'ERROR', 'status_message': result['error']['code']} if result.get('error') else {}))
         if self.telemetry:
             report = result.get("report", {})
             self.telemetry.record(

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from iac_agent.hcl import load_hcl
 from iac_agent.providers import AgentError
-from iac_agent.websites.intake import fixture, parse, requested, resolve
+from iac_agent.websites.intake import fixture, parse, requested, resolve, question
 from iac_agent.websites.terraform import render, verify
 from iac_agent.workflow import Workflow
 
@@ -22,6 +22,20 @@ def answers(mode='prepare'):
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_selection_cards_only_contain_catalog_facts_without_changing_values(self):
+        for vi in [False, True]:
+            region = question('website_region', vi)
+            self.assertEqual(['Singapore', 'Tokyo', 'Frankfurt'], [o['value'] for o in region['options']])
+            self.assertIn('ap-southeast-1', region['options'][0]['description'])
+            size = question('website_size', vi)
+            for option, memory in zip(size['options'], [1, 2, 4]):
+                self.assertIn(f'{memory} GiB', option['description'])
+                self.assertIn('2 vCPU', option['description'])
+            self.assertNotIn('2.000', size['reason'])
+            self.assertNotIn('2,000', size['reason'])
+            self.assertNotIn('Next.js', size['reason'])
+            self.assertEqual('2 vCPU · 4 GiB RAM', size['options'][-1]['description'])
+
     def test_exact_reported_prompt_routes_to_website_assistance(self):
         self.assertTrue(requested(REQUEST, []))
         for text in ('I want a server to run my website', 'Triển khai website của tôi', 'Create a web site for my company'):

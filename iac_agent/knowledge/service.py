@@ -1,6 +1,7 @@
 """Public documentation retrieval and explicit AWS-account read verification."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from datetime import datetime, timezone
 import json
 import os
@@ -52,7 +53,7 @@ class KnowledgeService:
             futures = {}
             if "aws-knowledge" in self.endpoints:
                 futures["aws-knowledge"] = executor.submit(
-                    self.endpoints["aws-knowledge"].request,
+                    copy_context().run, self.endpoints["aws-knowledge"].request,
                     "search_documentation",
                     {"search_phrase": query, "limit": 3},
                 )
@@ -66,7 +67,7 @@ class KnowledgeService:
                     else "aws_vpc"
                 )
                 futures["terraform"] = executor.submit(
-                    self.endpoints["terraform"].request,
+                    copy_context().run, self.endpoints["terraform"].request,
                     "search_provider_docs",
                     {
                         "provider_name": "aws",

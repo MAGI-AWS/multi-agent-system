@@ -66,6 +66,21 @@ def s3_document():
 
 
 class PublicPricingTests(unittest.TestCase):
+    def test_parallel_lines_share_one_catalog_fetch_including_failure(self):
+        rows = [{**line(), 'key': f'L{index}'} for index in range(3)]
+        fetch = Mock(return_value=(s3_document(), DATE))
+        result = PublicPricing(fetch).estimate(plan(rows))
+        self.assertEqual(1, fetch.call_count)
+        self.assertEqual('7.500', result['monthly_subtotal'])
+        for failure in [PricingError('temporarily unavailable'), RuntimeError('private upstream detail')]:
+            with self.subTest(failure=type(failure).__name__):
+                fetch = Mock(side_effect=failure)
+                result = PublicPricing(fetch).estimate(plan(rows))
+                self.assertEqual(1, fetch.call_count)
+                self.assertEqual('UNAVAILABLE', result['status'])
+                self.assertIsNone(result['monthly_subtotal'])
+                self.assertNotIn('private upstream detail', json.dumps(result))
+
     def test_s3_prices_include_publication_and_source_without_sdk(self):
         fetch = Mock(return_value=(s3_document(), DATE))
         result = PublicPricing(fetch).estimate(plan([line()]))
