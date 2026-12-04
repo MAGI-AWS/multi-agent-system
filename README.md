@@ -1,5 +1,54 @@
 # Multi-Agent IaC API
 
+
+## Compose standalone: engine, MCP và observability
+
+Không cần checkout `app` để build/chạy hệ thống:
+
+```bash
+cp .env.compose.example .env.compose
+make up                  # engine + Terraform MCP + AWS API MCP
+make all                 # engine + MCP, bật LangSmith với key đã cấu hình
+make engine              # chỉ engine, không kéo dependencies
+make mcp                 # hai MCP server
+make observability       # bật LangSmith cho engine, không cần DB observability
+make langfuse            # tùy chọn legacy: đầy đủ Langfuse local
+make terraform-mcp       # mỗi service cũng có target riêng
+make aws-api-mcp
+make langfuse-clickhouse
+make ps
+make logs SERVICE=engine
+make down                # giữ tất cả volume
+```
+
+Engine: http://127.0.0.1:8001/docs. Tracing mặc định dùng LangSmith Cloud.
+Các lệnh Make dùng `.env.compose`, hoặc template offline nếu chưa có file đó.
+`ENGINE_LLM_PROVIDER=fixture` là mặc định; chỉ cấu hình model trả phí khi chủ động
+đặt provider/key trong `.env.compose`. File `.env` chạy Python cũ không tự bật model
+cho container. Chỉ engine được build; các MCP/Langfuse dùng image pin sẵn.
+
+Đặt `LANGSMITH_API_KEY` và `LANGSMITH_ENDPOINT` đúng region trong `.env.compose`.
+Chọn `LANGSMITH_PROJECT` hoặc cặp `LANGSMITH_AGENT_ID` /
+`LANGSMITH_AGENT_ENVIRONMENT` đã đăng ký; không đặt cả hai cách. `make all` và
+`make observability` bật `IAC_TRACE_PROVIDER=langsmith`, `IAC_TRACING=1`.
+Để giữ tracing khi gọi `make up`, lưu hai giá trị đó trong `.env.compose`.
+OTLP dùng các span tường minh của engine; `LANGSMITH_TRACING=false` trong container
+ngăn LangGraph tự tạo trace trùng. Khóa chỉ nằm trong runtime env, không vào image.
+`infra/.env` không tự được nạp; chỉ chép các biến LangSmith cần thiết.
+App kết nối qua mạng `magi-system` và token khớp `IAC_API_TOKEN`.
+
+Tùy chọn legacy `make langfuse` gồm web, worker, PostgreSQL, ClickHouse, Redis và MinIO. Đây là stack local,
+không nên chạy thêm một bản đầy đủ nếu máy 4 GB đã có Langfuse. Nếu `infra/` cũ đang
+chạy, đổi `LANGFUSE_PORT`, `MINIO_PORT`, `TERRAFORM_MCP_PORT`, `AWS_API_MCP_PORT` trong
+file Compose env để tránh trùng cổng. Không tự lấy hoặc thay dữ liệu của stack cũ.
+Cần đổi các mật khẩu mẫu trước khi mở dịch vụ ra ngoài. AWS API MCP vẫn chỉ đọc và
+chưa có AWS credentials; Knowledge MCP dùng endpoint HTTPS công khai.
+
+Profile mặc định là `catalog`: image chưa kèm Terraform CLI, provider mirror hoặc
+lockfile để xác nhận `terraform validate`. Bật profile `terraform` cần cung cấp đủ
+các thành phần đó; hệ thống từ chối khởi động nếu thiếu, không báo giả là đã validate.
+
+
 API dùng FastAPI và Uvicorn cho pipeline `Planner → Write & Check → Reviewer → Draw`. Orchestrator lưu tiến trình, chờ câu trả lời khi cần và giới hạn hai lượt sửa. Planner chốt yêu cầu, DoD và thiết kế. Writer trả tham số có kiểu, renderer xuất `main.tf`. Reviewer đối chiếu cấu hình đã đọc từ chính file đó với DoD. Lỗi chọn subnet quay về Planner, lỗi tham số quay về Writer. Tool draw.io xuất sơ đồ từ cấu hình đã qua Review. Catalog cũ hỗ trợ VPC/subnet IPv4 cô lập, một EC2 cô lập và một S3 private. Profile web server mới tiếp nhận nhu cầu chạy website, hỏi thông tin thiếu và sinh EC2 public HTTP với SSM; xem [website assistance](docs/development.md#website-server-assistance).
 
 [Đánh giá hiện trạng, đối chiếu các nền tảng và kiến trúc/roadmap v2](docs/architecture-v2.md).
@@ -152,7 +201,7 @@ Workflow sở hữu giới hạn retry, adapter gửi đúng một request mỗi
 
 Chọn workflow bằng `IAC_WORKFLOW`. `python` là mặc định. Sau khi cài `pip install -r requirements-langgraph.txt`, đặt `IAC_WORKFLOW=langgraph` để chạy thiết kế của Planner, Write & Check, Reviewer và Export bằng LangGraph. Hai engine dùng chung các node. API lưu checkpoint yêu cầu trong SQLite.
 
-Để bật Bedrock Guardrails cho input, cài `requirements-bedrock.txt` và đặt cả `IAC_BEDROCK_GUARDRAIL_ID` lẫn `IAC_BEDROCK_GUARDRAIL_VERSION`, cùng AWS region và quyền `bedrock:ApplyGuardrail`. Có thể kết hợp guardrail với DeepSeek. Để bật Langfuse, cài `requirements-langfuse.txt`, cấu hình các key của Langfuse và đặt `IAC_LANGFUSE=1`. Trace chỉ gửi metadata của run và các bước.
+Để bật Bedrock Guardrails cho input, cài `requirements-bedrock.txt` và đặt cả `IAC_BEDROCK_GUARDRAIL_ID` lẫn `IAC_BEDROCK_GUARDRAIL_VERSION`, cùng AWS region và quyền `bedrock:ApplyGuardrail`. Có thể kết hợp guardrail với DeepSeek. LangSmith dùng `requirements-observability.txt` và cấu hình tracing ở trên. Langfuse legacy dùng `requirements-langfuse.txt`, key tương ứng và `IAC_TRACE_PROVIDER=langfuse`, `IAC_TRACING=1`. Trace agent/model/tool chứa input/output đã giới hạn và che thông tin nhạy cảm; không thu thập nội dung suy luận ẩn.
 
 ## Ước tính chi phí tháng
 

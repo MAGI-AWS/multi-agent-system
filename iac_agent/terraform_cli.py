@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from .terraform import FILE_NAME
+from .budget import limited, timeout as budget_timeout
 
 
 INIT_CHECK = "terraform.init"
@@ -57,11 +58,12 @@ class TerraformCLI:
                 return [init, {"id": VALIDATE_CHECK, "required": True, "status": "SKIPPED"}]
             return [init, self._run_check(VALIDATE_CHECK, VALIDATE_ARGS, root, env)]
 
+    @limited('tool')
     def _run_check(self, name, args, root, env):
         try:
             completed = subprocess.run(
                 [self.executable, *args], cwd=root, env=env,
-                capture_output=True, text=True, timeout=45, check=False,
+                capture_output=True, text=True, timeout=budget_timeout(45), check=False,
             )
             passed = completed.returncode == 0
             evidence = {"exit_code": completed.returncode}

@@ -1,6 +1,7 @@
 """Optional MCP protocol adapter. Only explicitly allowed read tools are callable."""
 
 from ..tracing import observe
+from ..budget import limited, timeout as budget_timeout
 
 import asyncio
 from datetime import timedelta
@@ -39,7 +40,7 @@ class McpEndpoint:
                 headers=headers, timeout=timeout, auth=auth, follow_redirects=False
             )
 
-        async with asyncio.timeout(self.timeout):
+        async with asyncio.timeout(budget_timeout(self.timeout)):
             async with streamablehttp_client(
                 self.url,
                 timeout=self.timeout,
@@ -84,6 +85,7 @@ class McpEndpoint:
                     }
 
     @observe('mcp.call', 'tool')
+    @limited('tool')
     def request(self, operation="list", arguments=None):
         allowed = {
             "terraform": {"list", "search_provider_docs", "get_provider_details"},

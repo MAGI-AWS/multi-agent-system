@@ -1,8 +1,9 @@
 """Orchestrate planning, writing, review and publication."""
 
 from .tracing import observe
+from .budget import run_model, current as current_budget, limited
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import os
 import re
@@ -75,6 +76,8 @@ class GraphState(TypedDict, total=False):
 
 
 class Workflow:
+    supports_checkpoints = True
+
     def __init__(self, model=None, guardrail=None, terraform=None, *, validation="catalog", engine="python", cost_estimator=None, knowledge=None):
         self.knowledge = knowledge
         self.model = model
@@ -95,7 +98,7 @@ class Workflow:
     def _generate(self, prompt, context, validate):
         for attempt in range(2):
             try:
-                result = self.model.generate(prompt, context)
+                result = run_model(self.model, prompt, context)
                 return validate(result)
             except AgentError as error:
                 if attempt or not (error.retryable or error.code == "MODEL_OUTPUT_INVALID"):
@@ -108,7 +111,7 @@ class Workflow:
             check_input(message)
         context = {"request": request, "answers": answers}
         if self.guardrail:
-            self.guardrail.check(json.dumps(context, ensure_ascii=False))
+            limited('tool')(self.guardrail.check)(json.dumps(context, ensure_ascii=False))
         return context
 
     @observe('workflow.intake', 'agent')
@@ -118,11 +121,26 @@ class Workflow:
             return self._generate(catalog.INTAKE_PROMPT, context, catalog.parse_intake)
         return catalog.parse_intake(catalog.fixture_intake(request, answers))
 
-    def run(self, request: str, answers: list[dict], update: ProgressCallback, *, frozen=None) -> dict:
-        from .websites.intake import requested
+    def run(self, request: str, answers: list[dict], update: ProgressCallback, *, frozen=None,
+            checkpoint=None, checkpoint_callback=None) -> dict:
+        from .websites.intake import requested, static_requested, hosting_choice_pending
         from .websites.workflow import run_website
         from .scope import check_scope
         check_scope(request)
+        if hosting_choice_pending(request):
+            raise AgentError('UNSUPPORTED_REQUIREMENT',
+                'Choose the website architecture before generation: static files or a running server. '
+                'No EC2 server was selected on your behalf.')
+        if static_requested(request, answers):
+            raise AgentError('UNSUPPORTED_REQUIREMENT',
+                'Static hosting requires a static-site architecture such as S3 + CloudFront. '
+                'That complete template is not supported yet; no EC2 server was substituted.')
+
+        if checkpoint:
+            expected = self._checkpoint_signature()
+            if checkpoint.get('signature') != expected:
+                raise AgentError('CHECKPOINT_CONFIG_CHANGED', 'Workflow configuration changed; the saved candidate was not reused.')
+            frozen = checkpoint['requirements']
 
         if (frozen and frozen.get('profile') == 'web_server') or (frozen is None and requested(request, answers)):
             self._input_context(request, answers)
@@ -150,12 +168,35 @@ class Workflow:
                 raise AgentError("CATALOG_VERSION_CHANGED", "Catalog đã đổi. Hãy tạo run mới cho yêu cầu này.")
             requirements = frozen
         state = GraphState(context=RunContext(requirements, update), stage="plan")
+        if checkpoint:
+            state.update({key: value for key, value in checkpoint.items()
+                          if key in {'stage', 'design', 'checks', 'knowledge', 'result'}})
+            if checkpoint.get('candidate'):
+                state['candidate'] = Candidate(**checkpoint['candidate'])
+        def save():
+            if checkpoint_callback:
+                value = {key: state[key] for key in ('stage', 'design', 'checks', 'knowledge', 'result') if key in state}
+                value.update(signature=self._checkpoint_signature(), requirements=requirements)
+                if state.get('candidate'):
+                    value['candidate'] = asdict(state['candidate'])
+                checkpoint_callback(value)
+        if state['stage'] == 'end':
+            return state['result']
         if self.graph:
-            state = self.graph.invoke(state, config={"recursion_limit": 20})
+            for observed in self.graph.stream(state, config={"recursion_limit": 20}, stream_mode='values'):
+                state.update(observed)
+                save()
         else:
             while state["stage"] != "end":
+                if budget := current_budget():
+                    budget.check()
                 state.update(self._nodes[state["stage"]](state))
+                save()
         return state["result"]
+
+    def _checkpoint_signature(self):
+        return {'schema': 'magi.workflow-checkpoint.v1', 'catalog_version': catalog.CATALOG_VERSION,
+                'provider': self.provider, 'validation': self.validation}
 
     def _compile_graph(self):
         try:
@@ -165,7 +206,8 @@ class Workflow:
         builder = StateGraph(GraphState)
         for name, action in self._nodes.items():
             builder.add_node(name, action)
-        builder.add_edge(START, "plan")
+        builder.add_conditional_edges(START, lambda state: state['stage'],
+                                      {name: name for name in self._nodes})
         builder.add_edge("plan", "write_and_check")
         builder.add_edge("write_and_check", "review")
         builder.add_conditional_edges("review", lambda state: state["stage"], {
@@ -294,7 +336,7 @@ class Workflow:
 
         cost = plan_cost(candidate.document, DEFAULT_USAGE, report["candidate_sha256"])
         if self.cost_estimator:
-            cost = self.cost_estimator(cost)
+            cost = limited('tool')(self.cost_estimator)(cost)
         files["monthly-cost.json"] = json_text(cost)
         if state.get("knowledge"):
             files["knowledge.json"] = json_text(state["knowledge"])

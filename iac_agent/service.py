@@ -7,11 +7,14 @@ Imports below preserve the existing RunStore/RequestError entry points.
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 import logging
+import os
+from threading import Event, Lock, Thread
 from time import monotonic
 import uuid
 from .conversation import assistant_turn, conversation
 from .providers import AgentError
 from .workflow import check_input
+from .budget import Budget, Limits
 from .contracts import (
     MAX_ANSWERS,
     MAX_REQUEST_LENGTH,
@@ -53,22 +56,50 @@ class RunService:
         self.store = store
         self.workflow = workflow
         self.telemetry = telemetry
+        self.budget_limits = Limits.configured()
+        self.lease_seconds = int(os.getenv('IAC_JOB_LEASE_SECONDS', '30'))
+        if not 3 <= self.lease_seconds <= 600:
+            raise ValueError('IAC_JOB_LEASE_SECONDS must be between 3 and 600.')
+        self._workers = workers
+        self._scheduled = set()
+        self._schedule_lock = Lock()
+        self._stopping = Event()
         self.executor = ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix="iac-run"
         )
         for run in store.unfinished():
             self._submit(run["run_id"], run["job"])
+        self._dispatcher = Thread(target=self._dispatch_loop, name='iac-job-dispatch', daemon=True)
+        self._dispatcher.start()
+
+    def _dispatch_loop(self):
+        while not self._stopping.wait(1):
+            try:
+                for run in self.store.unfinished():
+                    self._submit(run['run_id'], run['job'])
+            except Exception as error:
+                logging.warning('Job dispatch unavailable: %s', type(error).__name__)
 
     def close(self):
+        self._stopping.set()
+        self._dispatcher.join(timeout=5)
         self.executor.shutdown(wait=True)
         if self.telemetry:
             self.telemetry.close()
 
     def _submit(self, run_id, job):
+        with self._schedule_lock:
+            if self._stopping.is_set() or (run_id, job) in self._scheduled or len(self._scheduled) >= self._workers:
+                return
+            self._scheduled.add((run_id, job))
         link = trace_headers()
         if link:
             self.store.trace_link(run_id, job, link)
-        self.executor.submit(copy_context().run, self._traced_process, run_id, job, bool(link))
+        future = self.executor.submit(copy_context().run, self._traced_process, run_id, job, bool(link))
+        def done(_future):
+            with self._schedule_lock:
+                self._scheduled.discard((run_id, job))
+        future.add_done_callback(done)
 
     def _traced_process(self, run_id, job, inherited):
         link = self.store.trace_link(run_id, job) if not inherited else {}
@@ -146,6 +177,32 @@ class RunService:
 
     @observe('engine.run', 'agent')
     def _process(self, run_id, job):
+        owner = uuid.uuid4().hex
+        execution = self.store.claim_job(run_id, job, owner, self.lease_seconds,
+                                         Budget(self.budget_limits).snapshot())
+        if execution is None:
+            return
+        budget = Budget(self.budget_limits, execution.get('budget'),
+                        lambda value: self.store.save_execution(run_id, job, owner, budget=value))
+        stopped = Event()
+        def heartbeat():
+            while not stopped.wait(self.lease_seconds / 3):
+                try:
+                    if not self.store.renew_job(run_id, job, owner, self.lease_seconds):
+                        return
+                except Exception:
+                    return
+        keeper = Thread(target=heartbeat, name='iac-job-lease', daemon=True)
+        keeper.start()
+        try:
+            with budget.activate():
+                self._run_claimed(run_id, job, owner, execution, budget)
+        finally:
+            stopped.set()
+            keeper.join(timeout=5)
+            self.store.release_job(run_id, job, owner)
+
+    def _run_claimed(self, run_id, job, owner, execution, budget):
         run = self.store.get(run_id)
         if run["job"] != job or run["status"] in TERMINAL | {"WAITING_FOR_INPUT"}:
             return
@@ -153,6 +210,7 @@ class RunService:
         stages = []
 
         def progress(stage, details=None):
+            budget.check()
             if self.telemetry:
                 stages.append(
                     {
@@ -160,14 +218,18 @@ class RunService:
                         "elapsed_ms": round((monotonic() - started) * 1000),
                     }
                 )
-            self.store.update(
-                run_id, job, {"status": stage, "stage": stage} | (details or {})
-            )
+            if not self.store.update(run_id, job, {"status": stage, "stage": stage} | (details or {}), owner=owner):
+                raise AgentError('JOB_LEASE_LOST', 'Job ownership changed; no further work was authorized.')
 
         try:
-            result = self.workflow.run(
-                run["text"], run["answers"], progress, frozen=run.get("requirements")
-            )
+            budget.check()
+            options = {'frozen': run.get('requirements')}
+            if getattr(self.workflow, 'supports_checkpoints', False):
+                options.update(checkpoint=execution.get('checkpoint'),
+                    checkpoint_callback=lambda value: self.store.save_execution(
+                        run_id, job, owner, checkpoint=value, budget=budget.snapshot()))
+            result = self.workflow.run(run['text'], run['answers'], progress, **options)
+            budget.check()
             if result["status"] == "WAITING_FOR_INPUT":
                 result["question_set"] = {
                     "id": uuid.uuid4().hex,
@@ -194,9 +256,14 @@ class RunService:
         reply = assistant_turn(result)
         if reply is not None:
             result["messages"] = [*conversation(run), reply]
-        self.store.update(run_id, job, result)
+        try:
+            self.store.save_execution(run_id, job, owner, budget=budget.snapshot())
+        except AgentError:
+            return  # A newer worker owns the job; this worker cannot publish.
+        if not self.store.update(run_id, job, result, owner=owner):
+            return
         current_update(output={'run_id': run_id, 'status': result['status'], 'report': result.get('report'),
-                               'error': result.get('error')}, metadata={'run_id': run_id, 'job': job},
+                       'error': result.get('error')}, metadata={'run_id': run_id, 'job': job, 'execution_budget': budget.snapshot()},
                        **({'level': 'ERROR', 'status_message': result['error']['code']} if result.get('error') else {}))
         if self.telemetry:
             report = result.get("report", {})

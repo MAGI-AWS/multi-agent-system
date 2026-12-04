@@ -4,3 +4,7 @@ __pycache__/
 .env
 *.sqlite*
 *.egg-info/
+
+.env.*
+!.env.example
+!.env.compose.example

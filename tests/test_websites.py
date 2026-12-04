@@ -22,6 +22,38 @@ def answers(mode='prepare'):
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_undecided_static_or_server_request_cannot_select_a_server_in_the_engine(self):
+        model = Mock()
+        with self.assertRaises(AgentError) as error:
+            Workflow(model=model).run('Host a website in Singapore. I have not decided whether it will be static files or a running server.',
+                                      [], lambda *_: None)
+        self.assertEqual('UNSUPPORTED_REQUIREMENT', error.exception.code)
+        model.generate.assert_not_called()
+
+    def test_static_hosting_never_uses_the_server_template_or_a_model_call(self):
+        for request in (
+            'giờ tôi muốn hosting một cái landing page toàn file tĩnh muốn tối ưu chi phí nhất thì làm như thé nào',
+            'đó tôi muốn hạ tầng để gen một cái website tĩnh đó',
+            'Host a static website in Singapore, no EC2.',
+        ):
+            for model in (None, Mock()):
+                with self.subTest(request=request, model=bool(model)), self.assertRaises(AgentError) as error:
+                    Workflow(model=model).run(request, answers(), lambda *_: None)
+                self.assertEqual('UNSUPPORTED_REQUIREMENT', error.exception.code)
+                if model:
+                    model.generate.assert_not_called()
+
+    def test_static_answer_cannot_be_replaced_by_earlier_server_size_choices(self):
+        values = answers() + [{'question_id': 'website_application', 'value': 'static website built with Vite React'}]
+        with self.assertRaises(AgentError) as error:
+            Workflow().run(REQUEST, values, lambda *_: None)
+        self.assertEqual('UNSUPPORTED_REQUIREMENT', error.exception.code)
+
+    def test_static_file_storage_is_still_a_supported_private_bucket(self):
+        result = Workflow().run('Create private S3 in Singapore to store static files.', [], lambda *_: None)
+        self.assertEqual('SUCCEEDED', result['status'])
+        self.assertNotIn('aws_instance', load_hcl(result['files']['main.tf'])['resource'])
+
     def test_selection_cards_only_contain_catalog_facts_without_changing_values(self):
         for vi in [False, True]:
             region = question('website_region', vi)

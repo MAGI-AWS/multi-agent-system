@@ -4,6 +4,7 @@ import json
 import xml.etree.ElementTree as ET
 
 from .terraform import ref
+from .traffic import public_ingress
 
 
 ARCHITECTURE_STANDARD = "magi-aws.drawio.v1"
@@ -23,12 +24,17 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
     instances = resources.get("aws_instance", {})
     has_bucket = "aws_s3_bucket" in resources
     has_vpc = "aws_vpc" in resources
+    traffic = public_ingress(resources)
+    has_gateway = bool(resources.get('aws_internet_gateway'))
     subnet_width, subnet_height = 198, 116
     subnet_top, subnet_gap = 46, 20
-    vpc_width = 374
+    vpc_width = 488 if has_gateway else 374
+    subnet_x = 138 if has_gateway else 24
     vpc_height = subnet_top + len(subnets) * subnet_height + max(0, len(subnets) - 1) * subnet_gap + 34
     if resources.get('aws_internet_gateway'):
         vpc_height = max(vpc_height, 270)
+    if has_vpc and not traffic:
+        vpc_height += 24
     region_width = vpc_width + (140 if has_bucket else 0) + 36 if has_vpc else 208
     region_height = vpc_height + 38 if has_vpc else 126
 
@@ -91,7 +97,8 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
             "evidence": {"terraform_address": source_ref, "field": field},
         })
 
-    group("cloud", f"AWS Cloud · {region}", "1", (20, 20, region_width + 40, region_height + 52), "cloud")
+    cloud_x = 200 if traffic else 20
+    group("cloud", f"AWS Cloud · {region}", "1", (cloud_x, 20, region_width + 40, region_height + 52), "cloud")
     # A single-region export keeps the region scope without drawing a second outer border.
     vertex("region", "", "cloud", (20, 32, region_width, region_height),
            "shape=rectangle;fillColor=none;strokeColor=none;container=1;collapsible=0;pointerEvents=0;")
@@ -104,10 +111,12 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
             address = f"aws_subnet.{name}"
             subnet_y[address] = y = subnet_top + index * (subnet_height + subnet_gap)
             label = 'Public subnet' if subnets[name].get('map_public_ip_on_launch') else 'Isolated subnet'
-            group(address, label, vpc, (24, y, subnet_width, subnet_height), "subnet")
+            group(address, label, vpc, (subnet_x, y, subnet_width, subnet_height), "subnet")
             node(address, "subnet", vpc)
 
-        control_x = 288
+        control_x = vpc_width - 86
+        route_lane = control_x - 24
+        security_lane = control_x - 42
         route_name = 'public' if 'public' in resources.get('aws_route_table', {}) else 'isolated'
         route = f'aws_route_table.{route_name}'
         if route_name in resources.get("aws_route_table", {}):
@@ -118,7 +127,7 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
                 subnet = next((address for address in subnet_y if properties.get("subnet_id") == ref(f"{address}.id")), None)
                 if subnet and properties.get("route_table_id") == ref(f"{route}.id"):
                     relation(subnet, route, "route_association", "subnet_id, route_table_id",
-                             f"aws_route_table_association.{name}", [(264, subnet_y[subnet] + 29), (264, 75)],
+                             f"aws_route_table_association.{name}", [(route_lane, subnet_y[subnet] + 29), (route_lane, 75)],
                              "exitX=1;exitY=0.25;entryX=0;entryY=0.5;")
 
         security = "aws_security_group.app"
@@ -127,12 +136,12 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
             node(security, "security_group", vpc)
         gateway = 'aws_internet_gateway.app'
         if 'app' in resources.get('aws_internet_gateway', {}):
-            resource(gateway, 'Internet Gateway', vpc, control_x, 195, 'internet_gateway', '#8C4FFF')
+            resource(gateway, 'Internet Gateway', vpc, 24, subnet_top + 40, 'internet_gateway', '#8C4FFF')
             node(gateway, 'internet_gateway', vpc)
             for name, properties in resources.get('aws_route', {}).items():
                 if properties.get('route_table_id') == ref(f'{route}.id') and properties.get('gateway_id') == ref(f'{gateway}.id'):
                     relation(route, gateway, 'gateway_reference', 'route_table_id, gateway_id', f'aws_route.{name}',
-                             [(360, 75), (360, 219)], 'exitX=1;exitY=0.5;entryX=1;entryY=0.5;')
+                             [(control_x + 24, 30), (48, 30)], 'exitX=0.5;exitY=0;entryX=0.5;entryY=0;')
         for name, instance in instances.items():
             address = f"aws_instance.{name}"
             subnet = next((item for item in subnet_y if instance["subnet_id"] == ref(f"{item}.id")), None)
@@ -143,8 +152,44 @@ def diagram(doc: dict, candidate_hash: str) -> tuple[dict, str]:
             if ("app" in resources.get("aws_security_group", {})
                     and ref(f"{security}.id") in instance.get("vpc_security_group_ids", [])):
                 relation(address, security, "security_group_attachment", "vpc_security_group_ids", address,
-                         [(246, subnet_y[subnet] + 64), (246, 142)],
+                         [(security_lane, subnet_y[subnet] + 64), (security_lane, 142)],
                          "exitX=1;exitY=0.5;entryX=0;entryY=0.5;")
+
+        if not traffic:
+            vertex('network-note', 'No verified inbound Internet path', vpc,
+                   (20, vpc_height - 26, vpc_width - 40, 20),
+                   'text;html=0;align=left;fontSize=11;fontColor=#687991;strokeColor=none;fillColor=none;')
+
+    if traffic:
+        vertex('internet', 'Internet / clients', '1',
+               (30, 20 + 32 + 16 + subnet_top + 40, 96, 48),
+               'shape=cloud;fillColor=#E8F4FA;strokeColor=#147EBA;fontColor=#126A9C;'
+               'verticalLabelPosition=bottom;verticalAlign=top;align=center;fontSize=12;html=0;')
+        graph['nodes'].append({'id': 'internet', 'type': 'internet', 'parent': '1'})
+        graph['traffic_assumptions'] = [
+            'Configuration inference only; no runtime probe or application health check.',
+            'Default network ACL; custom ACLs, host firewall and application listeners are not evaluated.',
+            'Return arrows represent stateful replies to accepted connections, not unrestricted outbound access.',
+        ]
+        for index, path in enumerate(traffic):
+            for segment, (source, target, label) in enumerate([
+                ('internet', path['gateway'], f'1 · {path["label"]}'),
+                (path['gateway'], path['instance'], '2 · SG allows ingress'),
+            ]):
+                edge = ET.SubElement(cells, 'mxCell', {
+                    'id': f'traffic:{index}:{segment}', 'value': label, 'edge': '1', 'parent': '1',
+                    'source': source, 'target': target,
+                    'style': 'edgeStyle=orthogonalEdgeStyle;rounded=1;strokeWidth=2;'
+                             'strokeColor=#147EBA;fontColor=#126A9C;fontSize=11;labelBackgroundColor=#ffffff;'
+                             'startArrow=classic;startFill=1;endArrow=classic;endFill=1;html=0;'
+                             'exitX=1;exitY=0.5;entryX=0;entryY=0.5;',
+                })
+                ET.SubElement(edge, 'mxGeometry', {'relative': '1', 'as': 'geometry'})
+                graph['edges'].append({'kind': 'traffic', 'from': source, 'to': target,
+                    'direction': 'request_response', 'label': label, 'evidence': path['evidence']})
+        vertex('traffic-legend', 'Blue arrows: request / response · configured route + SG, not a live probe',
+               '1', (30, region_height + 88, region_width + 210, 24),
+               'text;html=0;align=left;fontSize=11;fontColor=#126A9C;strokeColor=none;fillColor=none;')
 
     if has_bucket:
         x = region_width - 94 if has_vpc else (region_width - ICON_SIZE) // 2

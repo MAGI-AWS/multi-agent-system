@@ -1,4 +1,4 @@
-"""Optional Langfuse spans. Transport context contains IDs only, never credentials.
+"""Optional LangSmith/Langfuse spans. Transport context contains IDs only.
 
 The engine carries the same small adapter so both services can be installed alone.
 """
@@ -53,9 +53,37 @@ def _client(url, public, secret):
                     timeout=3, flush_interval=1)
 
 
+def provider():
+    value = os.getenv('IAC_TRACE_PROVIDER', 'langfuse' if os.getenv('IAC_LANGFUSE') == '1' else 'disabled').strip().lower()
+    if value not in {'disabled', 'langfuse', 'langsmith'}:
+        raise ValueError('IAC_TRACE_PROVIDER must be disabled, langfuse or langsmith.')
+    return value
+
+
+def enabled():
+    selected = provider()
+    explicit = os.getenv('IAC_TRACING')
+    return selected != 'disabled' and (explicit == '1' if explicit is not None else
+        os.getenv('IAC_LANGFUSE') == '1' if selected == 'langfuse' else
+        os.getenv('LANGSMITH_TRACING', '').lower() in {'true', '1'})
+
+
+@lru_cache(maxsize=4)
+def _langsmith_client(endpoint, key, project, workspace, agent, environment):
+    from .langsmith_otel import LangSmithOtel
+    return LangSmithOtel(endpoint, key, project, workspace=workspace, agent=agent or None,
+                         environment=environment or None, sanitize=sanitize)
+
+
 def client():
-    if os.getenv('IAC_LANGFUSE') != '1':
+    if not enabled():
         return None
+    if provider() == 'langsmith':
+        from .langsmith_otel import settings
+        try:
+            return _langsmith_client(*settings())
+        except ImportError:
+            raise ValueError('Install the observability dependency to enable LangSmith OTLP tracing.') from None
     url, public, secret = (os.getenv(k, '') for k in ('LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY'))
     parsed = urlsplit(url)
     if (parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username
@@ -85,7 +113,10 @@ def span(name, kind='span', *, input=None, metadata=None, session_id=None, paren
     if sdk is None:
         yield Observation()
         return
-    from langfuse import propagate_attributes
+    if provider() == 'langfuse':
+        from langfuse import propagate_attributes
+    else:
+        propagate_attributes = None
     from opentelemetry.context import Context, attach, detach
     session_id = session_id or _session.get()
     active = _observation.get()
@@ -109,7 +140,9 @@ def span(name, kind='span', *, input=None, metadata=None, session_id=None, paren
     session_token = _session.set(session_id)
     observation_token = _observation.set(observation)
     try:
-        with propagate_attributes(session_id=session_id) if session_id else nullcontext():
+        if session_id and provider() == 'langsmith':
+            observation.update(metadata={'thread_id': session_id, 'conversation_id': session_id})
+        with propagate_attributes(session_id=session_id) if session_id and propagate_attributes else nullcontext():
             try:
                 yield observation
             except BaseException as error:
@@ -141,7 +174,7 @@ def observe(name, kind='span', *, session_arg=None):
         skip_self = bool(parameters and parameters[0] in {'self', 'cls'})
         @wraps(function)
         def wrapped(*args, **kwargs):
-            if os.getenv('IAC_LANGFUSE') != '1':
+            if not enabled():
                 return function(*args, **kwargs)
             session_id = (args[session_arg] if len(args) > session_arg else kwargs.get(parameters[session_arg])) if session_arg is not None else None
             model = getattr(args[0], 'model_id', getattr(args[0], 'name', None)) if kind == 'generation' and args else None

@@ -1,6 +1,7 @@
 """Website assistance composes intake, typed rendering, checks, diagrams and costing."""
 
 import json
+from ..budget import limited
 
 from ..costs.planning import DEFAULT_USAGE, plan_cost
 from ..diagram import diagram
@@ -52,7 +53,7 @@ def run_website(request, answers, update, *, generate=None, frozen=None, validat
     graph, xml = diagram(document, sha256(source))
     cost = plan_cost(document, DEFAULT_USAGE, sha256(source))
     if cost_estimator:
-        cost = cost_estimator(cost)
+        cost = limited('tool')(cost_estimator)(cost)
     files = {'main.tf': source, 'requirements.json': json_text(requirements),
              'design.json': json_text({'topology': 'public_web_server', 'region': spec['region'],
                                        'application': spec['application'], 'delivery': spec['delivery']}),

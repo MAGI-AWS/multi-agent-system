@@ -28,6 +28,7 @@ def snapshot(run):
         "assumptions",
         "report",
         "error",
+        "execution",
     )
     result = {key: run[key] for key in keys if key in run}
     result["messages"] = conversation(run)

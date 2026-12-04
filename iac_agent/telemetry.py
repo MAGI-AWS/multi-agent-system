@@ -1,8 +1,8 @@
-"""Langfuse configuration and engine capability reporting."""
+"""Tracing configuration and engine capability reporting."""
 
 import logging
 import os
-from .tracing import client, current_update
+from .tracing import client, current_update, enabled, provider
 
 
 def operational_status(service):
@@ -12,14 +12,16 @@ def operational_status(service):
         'validation': service.workflow.validation,
         'workflow': service.workflow.engine,
         'storage': 'sqlite',
-        'jobs': 'thread-pool',
-        'langfuse': {'configured': service.telemetry is not None, 'coverage': 'agents-models-tools',
+        'jobs': 'sqlite-leased-thread-pool',
+        'langfuse': {'configured': service.telemetry is not None and provider() == 'langfuse', 'coverage': 'agents-models-tools',
                      'delivery_verified': False},
+        'tracing': {'provider': provider(), 'configured': service.telemetry is not None,
+                    'coverage': 'agents-models-tools', 'delivery_verified': False},
         'metrics': {'configured': False},
     }
 
 
-class LangfuseTelemetry:
+class TraceTelemetry:
     def __init__(self, client):
         self.client = client
 
@@ -27,18 +29,18 @@ class LangfuseTelemetry:
         try:
             current_update(metadata=metadata)
         except Exception as error:
-            logging.warning("Langfuse export failed: %s", type(error).__name__)
+            logging.warning("Trace export failed: %s", type(error).__name__)
 
     def close(self):
         try:
             self.client.flush()
         except Exception as error:
-            logging.warning("Langfuse flush failed: %s", type(error).__name__)
+            logging.warning("Trace flush failed: %s", type(error).__name__)
 
 
 def configured_telemetry():
-    if os.getenv("IAC_LANGFUSE") != "1":
+    if not enabled():
         return None
-    if not os.getenv("LANGFUSE_PUBLIC_KEY") or not os.getenv("LANGFUSE_SECRET_KEY"):
+    if provider() == 'langfuse' and (not os.getenv("LANGFUSE_PUBLIC_KEY") or not os.getenv("LANGFUSE_SECRET_KEY")):
         raise ValueError("IAC_LANGFUSE=1 cần LANGFUSE_PUBLIC_KEY và LANGFUSE_SECRET_KEY.")
-    return LangfuseTelemetry(client())
+    return TraceTelemetry(client())

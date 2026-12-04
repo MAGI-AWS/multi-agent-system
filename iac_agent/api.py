@@ -164,6 +164,12 @@ def create_app(
         body, key = await read_submission(request)
         return await run_in_threadpool(service.create, body, key)
 
+    @app.get('/api/v1/run-commands/{key}')
+    def get_run_command(key: str):
+        if not 1 <= len(key) <= 200:
+            return _error(400, 'INVALID_COMMAND_KEY')
+        return service.store.create_receipt(key)
+
     @app.get("/api/v1/runs/{run_id}")
     def get_run(run_id: RunID):
         return snapshot(service.store.get(run_id))

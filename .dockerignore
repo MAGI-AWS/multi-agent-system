@@ -1,0 +1,7 @@
+.git
+.iac-agent
+.venv
+**/__pycache__
+**/*.egg-info
+.env*
+**/*.sqlite*

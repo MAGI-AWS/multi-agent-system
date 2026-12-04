@@ -262,3 +262,34 @@ When adding verifier jobs next, add a typed port and an adapter under a verifica
 feature. Persist tool evidence against a revision hash; do not turn inspection PARSED
 into validation PASS. Agents should propose changesets through the application API,
 not write directly into the repository or modify the caller's original files.
+
+
+## Durable execution (2026-12-03)
+
+`RunStore.run_execution` persists a run's budget, job owner/lease and last completed
+catalog node checkpoint. The thread pool is bounded by active slots; a dispatcher
+loads queued work from SQLite. Workers renew leases and every checkpoint, budget
+reservation and result write is fenced by owner/job. A crashed worker's lease can
+expire and another process can claim it; late writes by the old worker are rejected.
+The same budget survives clarification rounds and restarts. Uncertain time between
+an abandoned attempt's last budget save and lease expiry is charged conservatively.
+
+`IAC_RUN_MAX_MODEL_CALLS`, `IAC_RUN_MAX_TOOL_CALLS`, `IAC_RUN_MAX_SECONDS` configure
+new run limits; saved run limits are not silently increased after configuration
+changes. `IAC_JOB_LEASE_SECONDS` controls leases. Failed/unknown model attempts,
+MCP calls, guardrail requests, Terraform tool invocations and pricing-tool calls
+consume their corresponding call reservations. This is not measured token billing.
+Time is active execution time rather than time spent waiting for the user.
+
+Catalog checkpoints include frozen requirements, next node, design, candidate,
+checks and retrieved references. Python and LangGraph use the same checkpoint
+contract. A workflow/provider/profile signature change rejects reuse. Completed
+nodes are skipped on recovery; an interrupted call may run again within the saved
+remaining budget. This does not promise exactly-once external model execution.
+A candidate remains in the private checkpoint on failure/budget exhaustion and is
+not published as verified artifacts. Website runs retain frozen requirements and
+budget, but do not yet checkpoint each website validation/publish step.
+
+SQLite leases coordinate processes using the same local database; they do not add
+multi-host SQLite, object storage, cancellation or a production distributed queue.
+App Git history still requires one app worker. There is no AWS apply/destroy access.

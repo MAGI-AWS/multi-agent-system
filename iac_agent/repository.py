@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import uuid
+from time import time
 from .conversation import conversation
 from .contracts import MAX_ANSWERS, TERMINAL, RequestError, snapshot, submission
 
@@ -37,6 +38,10 @@ class RunStore:
                     job INTEGER NOT NULL,
                     payload TEXT NOT NULL,
                     PRIMARY KEY (run_id, job)
+                );
+                CREATE TABLE IF NOT EXISTS run_execution (
+                    run_id TEXT PRIMARY KEY, job INTEGER NOT NULL, owner TEXT,
+                    lease_until REAL NOT NULL, payload TEXT NOT NULL
                 );
             """)
 
@@ -76,7 +81,57 @@ class RunStore:
 
     def get(self, run_id):
         with closing(self._connect()) as conn:
-            return self._read(conn, run_id)
+            run = self._read(conn, run_id)
+            row = conn.execute('SELECT job,payload FROM run_execution WHERE run_id=?', (run_id,)).fetchone()
+            if row:
+                execution = json.loads(row[1])
+                run['execution'] = {'job': row[0], 'budget': execution.get('budget'),
+                                    'checkpoint_stage': (execution.get('checkpoint') or {}).get('stage')}
+            return run
+
+    def claim_job(self, run_id, job, owner, seconds, initial_budget):
+        with self._write() as conn:
+            run = self._read(conn, run_id)
+            if run['job'] != job or run['status'] in TERMINAL | {'WAITING_FOR_INPUT'}:
+                return None
+            row = conn.execute('SELECT job,owner,lease_until,payload FROM run_execution WHERE run_id=?', (run_id,)).fetchone()
+            if row and row[0] == job and row[1] and row[2] > time():
+                return None
+            value = json.loads(row[3]) if row else {'budget': initial_budget, 'budget_saved_at': time()}
+            if row and row[0] == job and row[1]:
+                # Charge the uncertain interval of an abandoned attempt conservatively.
+                # A restart must not turn time after its last checkpoint into free runtime.
+                uncertain = max(0, min(time(), row[2]) - value.get('budget_saved_at', time()))
+                value['budget']['used']['seconds'] += uncertain
+                value['budget_saved_at'] = time()
+            if row and row[0] != job:
+                value.pop('checkpoint', None)
+            conn.execute('INSERT INTO run_execution VALUES(?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET '
+                         'job=excluded.job,owner=excluded.owner,lease_until=excluded.lease_until,payload=excluded.payload',
+                         (run_id, job, owner, time() + seconds, _encode(value)))
+            return value
+
+    def renew_job(self, run_id, job, owner, seconds):
+        with self._write() as conn:
+            return conn.execute('UPDATE run_execution SET lease_until=? WHERE run_id=? AND job=? AND owner=? AND lease_until>?',
+                                (time() + seconds, run_id, job, owner, time())).rowcount == 1
+
+    def save_execution(self, run_id, job, owner, **changes):
+        from .llm.contracts import AgentError
+        with self._write() as conn:
+            row = conn.execute('SELECT payload FROM run_execution WHERE run_id=? AND job=? AND owner=? AND lease_until>?',
+                               (run_id, job, owner, time())).fetchone()
+            if not row:
+                raise AgentError('JOB_LEASE_LOST', 'Job ownership expired; no further operation was authorized.')
+            value = {**json.loads(row[0]), **changes}
+            if 'budget' in changes:
+                value['budget_saved_at'] = time()
+            conn.execute('UPDATE run_execution SET payload=? WHERE run_id=?', (_encode(value), run_id))
+
+    def release_job(self, run_id, job, owner):
+        with self._write() as conn:
+            conn.execute('UPDATE run_execution SET owner=NULL,lease_until=0 WHERE run_id=? AND job=? AND owner=?',
+                         (run_id, job, owner))
 
     def unfinished(self):
         with closing(self._connect()) as conn:
@@ -134,6 +189,16 @@ class RunStore:
             self._remember(conn, "create", key, digest, response)
             return response, True
 
+    def create_receipt(self, key):
+        """Read back an accepted command without submitting or executing it again."""
+        with closing(self._connect()) as conn:
+            row = conn.execute('SELECT body_sha,response FROM idempotency WHERE scope=? AND key=?',
+                               ('create', key)).fetchone()
+        if not row:
+            raise RequestError(404, 'COMMAND_NOT_FOUND', 'No accepted generation command was found.')
+        return {'action': 'generate', 'status': 'accepted', 'request_sha256': row[0],
+                'run_id': json.loads(row[1])['run_id']}
+
     def answer(self, run_id, body, key):
         scope = f"answer:{run_id}"
         digest = hashlib.sha256(_encode(body).encode()).hexdigest()
@@ -174,8 +239,11 @@ class RunStore:
             self._remember(conn, scope, key, digest, response)
             return response, True, run["job"]
 
-    def update(self, run_id, job, data):
+    def update(self, run_id, job, data, *, owner=None):
         with self._write() as conn:
+            if owner and not conn.execute('SELECT 1 FROM run_execution WHERE run_id=? AND job=? AND owner=? AND lease_until>?',
+                                          (run_id, job, owner, time())).fetchone():
+                return False
             run = self._read(conn, run_id)
             if run["job"] != job or run["status"] in TERMINAL | {"WAITING_FOR_INPUT"}:
                 return False

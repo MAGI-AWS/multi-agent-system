@@ -1,0 +1,260 @@
+# Standalone engine, read-only MCP and optional local Langfuse.
+name: magi-system
+x-langfuse-environment: &langfuse-environment
+  DATABASE_URL: postgresql://langfuse:${LF_DATABASE_PASSWORD:-langfuse_local}@langfuse-postgres:5432/langfuse
+  NEXTAUTH_URL: http://localhost:${LANGFUSE_PORT:-3000}
+  NEXTAUTH_SECRET: ${LF_NEXTAUTH_SECRET:-magi-local-nextauth-secret-change-me}
+  SALT: ${LF_SALT:-magi-local-salt-change-me}
+  ENCRYPTION_KEY: ${LF_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+  TELEMETRY_ENABLED: "false"
+  NEXT_TELEMETRY_DISABLED: "1"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_PASSWORD: ${LF_CLICKHOUSE_PASSWORD:-clickhouse_local}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LF_REDIS_PASSWORD:-redis_local}
+  REDIS_TLS_ENABLED: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LF_MINIO_PASSWORD:-minio_local_password}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LF_MINIO_PASSWORD:-minio_local_password}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://localhost:${MINIO_PORT:-9090}
+  LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_INGESTION_QUEUE_DELAY_MS: "100"
+  LANGFUSE_INGESTION_CLICKHOUSE_WRITE_INTERVAL_MS: "1000"
+services:
+  engine:
+    build: .
+    env_file:
+      - path: .env.compose
+        required: false
+    environment:
+      IAC_SERVICE_NAME: magi-engine
+      IAC_LLM_PROVIDER: ${ENGINE_LLM_PROVIDER:-fixture}
+      IAC_API_TOKEN: ${IAC_API_TOKEN:?Set an engine token using .env.compose.example}
+      IAC_VALIDATION: ${IAC_VALIDATION:-catalog}
+      IAC_WORKFLOW: ${IAC_WORKFLOW:-python}
+      IAC_COST_PROVIDER: ${IAC_COST_PROVIDER:-aws-public}
+      IAC_MCP_TERRAFORM_URL: http://terraform-mcp:8080/mcp
+      IAC_MCP_AWS_KNOWLEDGE_URL: https://knowledge-mcp.global.api.aws
+      IAC_MCP_AWS_API_URL: http://aws-api-mcp:8000/mcp
+      IAC_LANGFUSE: ${IAC_LANGFUSE:-0}
+      IAC_TRACE_PROVIDER: ${IAC_TRACE_PROVIDER:-langsmith}
+      IAC_TRACING: ${IAC_TRACING:-0}
+      LANGSMITH_TRACING: 'false'
+      LANGSMITH_ENDPOINT: ${LANGSMITH_ENDPOINT:-https://api.smith.langchain.com}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-}
+      LANGSMITH_AGENT_ID: ${LANGSMITH_AGENT_ID:-}
+      LANGSMITH_AGENT_ENVIRONMENT: ${LANGSMITH_AGENT_ENVIRONMENT:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-magi-local}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-magi-local}
+      LANGFUSE_TRACING_ENVIRONMENT: local
+      IAC_RUN_MAX_MODEL_CALLS: ${IAC_RUN_MAX_MODEL_CALLS:-12}
+      IAC_RUN_MAX_TOOL_CALLS: ${IAC_RUN_MAX_TOOL_CALLS:-20}
+      IAC_RUN_MAX_SECONDS: ${IAC_RUN_MAX_SECONDS:-300}
+      IAC_JOB_LEASE_SECONDS: ${IAC_JOB_LEASE_SECONDS:-30}
+    ports:
+      - 127.0.0.1:${ENGINE_PORT:-8001}:8000
+    volumes:
+      - engine-data:/data
+    depends_on:
+      terraform-mcp:
+        condition: service_started
+      aws-api-mcp:
+        condition: service_started
+      langfuse-web:
+        condition: service_healthy
+        required: false
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  terraform-mcp:
+    image: hashicorp/terraform-mcp-server@sha256:11dd418bba6003dd5777e9d0979b68de59929a155b355f338f407947e00e9d80
+    command:
+      - streamable-http
+      - --transport-host
+      - 0.0.0.0
+      - --tools
+      - search_provider_docs,get_provider_details
+    ports:
+      - 127.0.0.1:${TERRAFORM_MCP_PORT:-8765}:8080
+    environment:
+      LOG_LEVEL: warn
+    restart: unless-stopped
+  aws-api-mcp:
+    image: public.ecr.aws/awslabs-mcp/awslabs/aws-api-mcp-server@sha256:e5c6f8a575b424455a13e80f7d0d5479ae84e24c9f08b0bada3fa785825d8def
+    ports:
+      - 127.0.0.1:${AWS_API_MCP_PORT:-8766}:8000
+    environment:
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_API_MCP_TRANSPORT: streamable-http
+      AWS_API_MCP_HOST: 0.0.0.0
+      AWS_API_MCP_PORT: "8000"
+      AWS_API_MCP_ALLOWED_HOSTS: aws-api-mcp,127.0.0.1,localhost
+      AWS_API_MCP_ALLOWED_ORIGINS: http://aws-api-mcp:8000,http://127.0.0.1:${AWS_API_MCP_PORT:-8766}
+      AUTH_TYPE: no-auth
+      READ_OPERATIONS_ONLY: "true"
+      AWS_API_MCP_ALLOW_UNRESTRICTED_LOCAL_FILE_ACCESS: no-access
+      AWS_API_MCP_TELEMETRY: "false"
+      AWS_EC2_METADATA_DISABLED: "true"
+    restart: unless-stopped
+  langfuse-web:
+    image: docker.langfuse.com/langfuse/langfuse@sha256:89e3523e9b361b7136cbbfbcaa4b55e07c36c8dfafedb6b573a79d6dcb9f8700
+    mem_limit: 1200m
+    ports:
+      - 127.0.0.1:${LANGFUSE_PORT:-3000}:3000
+    environment:
+      <<: *langfuse-environment
+      HOSTNAME: 0.0.0.0
+      NODE_OPTIONS: --max-old-space-size=768
+      LANGFUSE_INIT_ORG_ID: magi-local
+      LANGFUSE_INIT_ORG_NAME: MAGI Local
+      LANGFUSE_INIT_PROJECT_ID: magi-local
+      LANGFUSE_INIT_PROJECT_NAME: MAGI AWS
+      LANGFUSE_INIT_PROJECT_RETENTION: "14"
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-magi-local}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-magi-local}
+      LANGFUSE_INIT_USER_EMAIL: admin@magi.local
+      LANGFUSE_INIT_USER_NAME: MAGI Local Admin
+      LANGFUSE_INIT_USER_PASSWORD: ${LF_ADMIN_PASSWORD:-MagiLocal123!}
+    depends_on: &langfuse-dependencies
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_healthy
+    profiles:
+      - observability
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker@sha256:3927458cda8f27d4271510cc33c911b59c93a78774203902df79d6492d483ab3
+    mem_limit: 700m
+    environment:
+      <<: *langfuse-environment
+      NODE_OPTIONS: --max-old-space-size=384
+    depends_on: *langfuse-dependencies
+    profiles:
+      - observability
+    restart: unless-stopped
+  langfuse-postgres:
+    image: postgres:17-alpine
+    mem_limit: 160m
+    environment:
+      POSTGRES_DB: langfuse
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: ${LF_DATABASE_PASSWORD:-langfuse_local}
+    volumes:
+      - langfuse-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U langfuse -d langfuse
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    profiles:
+      - observability
+    restart: unless-stopped
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    mem_limit: 800m
+    environment:
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${LF_CLICKHOUSE_PASSWORD:-clickhouse_local}
+    volumes:
+      - langfuse-clickhouse:/var/lib/clickhouse
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - clickhouse-client --host localhost --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --query 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    profiles:
+      - observability
+    restart: unless-stopped
+  langfuse-redis:
+    image: redis:7-alpine
+    mem_limit: 100m
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - langfuse-redis:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -q PONG
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    profiles:
+      - observability
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${LF_REDIS_PASSWORD:-redis_local}
+  langfuse-minio:
+    image: cgr.dev/chainguard/minio@sha256:3d31f083d667321d205e35b7aa3cb924677b65428b52843d158a38c2a204070a
+    mem_limit: 200m
+    entrypoint: sh
+    command:
+      - -c
+      - mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: ${LF_MINIO_PASSWORD:-minio_local_password}
+    ports:
+      - 127.0.0.1:${MINIO_PORT:-9090}:9000
+    volumes:
+      - langfuse-minio:/data
+    healthcheck:
+      test:
+        - CMD
+        - mc
+        - ready
+        - local
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    profiles:
+      - observability
+    restart: unless-stopped
+volumes:
+  engine-data:
+  langfuse-postgres:
+  langfuse-clickhouse:
+  langfuse-redis:
+  langfuse-minio:
+networks:
+  default:
+    name: ${MAGI_SYSTEM_NETWORK:-magi-system}

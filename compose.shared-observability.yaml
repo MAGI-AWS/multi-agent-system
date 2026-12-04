@@ -1,0 +1,12 @@
+# Reuse a running Langfuse stack, e.g. ../infra, without starting another six services.
+services:
+  engine:
+    environment:
+      IAC_LANGFUSE: '1'
+      IAC_TRACE_PROVIDER: langfuse
+      IAC_TRACING: '1'
+    networks: [default, shared-observability]
+networks:
+  shared-observability:
+    external: true
+    name: ${MAGI_OBSERVABILITY_NETWORK:-magi-infra_default}
